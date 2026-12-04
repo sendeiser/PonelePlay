@@ -122,11 +122,18 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
     const barrierStartSecRef = useRef<number>(0);
     const barrierBufferedFiredRef = useRef<boolean>(false);
     const capturedWidgetIdRef = useRef<number | string | null>(null);
+    const currentTrackKey = currentTrack
+      ? `${currentTrack.itemId ?? ""}|${currentTrack.trackId ?? ""}|${currentTrack.youtubeVideoId ?? ""}|${currentTrack.storagePath ?? ""}|${currentTrack.source ?? ""}`
+      : "";
+    const lastHandledTrackKeyRef = useRef<string>(currentTrackKey);
 
     // Reset elapsed timer on track change
     useEffect(() => {
       lastReportedTimeRef.current = 0;
-    }, [currentTrack?.itemId, currentTrack?.youtubeVideoId]);
+      trackLoadedAtRef.current = Date.now();
+      lastPollAtRef.current = Date.now();
+      seekLockUntilRef.current = 0;
+    }, [currentTrackKey]);
 
     // Capture YouTube postMessage events and widget IDs
     useEffect(() => {
@@ -318,6 +325,9 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
 
     // Handle YouTube audio initialization and track changes
     useEffect(() => {
+      const trackChanged = currentTrackKey !== lastHandledTrackKeyRef.current;
+      lastHandledTrackKeyRef.current = currentTrackKey;
+
       if (!shouldMountYoutube) {
         if (playerRef.current) {
           try {
@@ -329,6 +339,12 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
         currentVideoIdRef.current = "";
         if (containerRef.current) {
           containerRef.current.innerHTML = "";
+        }
+        if (trackChanged) {
+          lastReportedTimeRef.current = 0;
+          trackLoadedAtRef.current = Date.now();
+          lastPollAtRef.current = Date.now();
+          seekLockUntilRef.current = 0;
         }
         return;
       }
@@ -549,7 +565,7 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
         }
       };
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [currentTrack?.itemId, currentTrack?.youtubeVideoId, currentTrack?.source, shouldMountYoutube]);
+    }, [currentTrackKey, shouldMountYoutube]);
 
     // Handle isPaused changes
     useEffect(() => {

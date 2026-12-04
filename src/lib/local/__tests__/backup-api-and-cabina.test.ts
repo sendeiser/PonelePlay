@@ -8,6 +8,28 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
+const { failOnReopenState } = vi.hoisted(() => ({
+  failOnReopenState: { shouldFailOnce: false, initialDb: null as unknown },
+}));
+
+vi.mock("../db/rpc-schema", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../db/rpc-schema")>();
+  return {
+    ...actual,
+    ensureDbSchemaReady: (db: import("node:sqlite").DatabaseSync) => {
+      if (
+        failOnReopenState.shouldFailOnce &&
+        failOnReopenState.initialDb &&
+        db !== failOnReopenState.initialDb
+      ) {
+        failOnReopenState.shouldFailOnce = false;
+        throw new Error("Simulated incompatible schema during reopen");
+      }
+      return actual.ensureDbSchemaReady(db);
+    },
+  };
+});
+
 import { closeLocalDb, getLocalDb } from "../db/connection";
 import { ensureDbSchemaReady } from "../db/rpc-schema";
 import { setupInitialOwnerAndVenue } from "../auth/local-auth-service";
@@ -45,6 +67,8 @@ describe("Task 6: /api/local/backup, runtime-info lanUrl, and Cabina TV_ONLY opt
   });
 
   afterEach(() => {
+    failOnReopenState.shouldFailOnce = false;
+    failOnReopenState.initialDb = null;
     closeLocalDb();
 
     const restore = (key: string, val: string | undefined) => {
@@ -243,6 +267,88 @@ describe("Task 6: /api/local/backup, runtime-info lanUrl, and Cabina TV_ONLY opt
       .prepare("SELECT name FROM venues WHERE id = ?")
       .get(setup.venueId) as { name: string } | undefined;
     expect(venueRow?.name).toBe("Bar Backup Test");
+  });
+
+  it("POST /api/local/backup rejects valid-header incompatible SQLite DB (400) and rolls back from safety backup if reopen fails", async () => {
+    const { ownerCookie, db, setup } = await seedOwnerAndStaff();
+
+    // 1. Valid SQLite file with unrelated schema -> rejected with 400 before closing active DB
+    const unrelatedPath = path.join(tempDir, "unrelated.sqlite");
+    const unrelatedDb = new DatabaseSync(unrelatedPath);
+    try {
+      unrelatedDb.exec("CREATE TABLE unrelated_notes (id INTEGER PRIMARY KEY, body TEXT);");
+      unrelatedDb.prepare("INSERT INTO unrelated_notes (body) VALUES (?)").run("hello");
+    } finally {
+      unrelatedDb.close();
+    }
+    const unrelatedBytes = fs.readFileSync(unrelatedPath);
+
+    const unrelatedForm = new FormData();
+    unrelatedForm.append(
+      "file",
+      new Blob([unrelatedBytes], { type: "application/x-sqlite3" }),
+      "unrelated.sqlite",
+    );
+    const incompatibleRes = await localBackupPost(
+      new NextRequest("http://localhost:3000/api/local/backup", {
+        method: "POST",
+        headers: { cookie: ownerCookie },
+        body: unrelatedForm,
+      }),
+    );
+    expect(incompatibleRes.status).toBe(400);
+
+    const activeCheck1 = db
+      .prepare("SELECT name FROM venues WHERE id = ?")
+      .get(setup.venueId) as { name: string } | undefined;
+    expect(activeCheck1?.name).toBe("Bar Backup Test");
+
+    // 2. Valid compatible SQLite backup, but reopen/ensureDbSchemaReady throws -> must roll back from safetyPath!
+    const exportRes = await localBackupGet(
+      new NextRequest("http://localhost:3000/api/local/backup", {
+        headers: { cookie: ownerCookie },
+      }),
+    );
+    expect(exportRes.status).toBe(200);
+    const candidateBytes = Buffer.from(await exportRes.arrayBuffer());
+
+    // Mutate candidate backup on disk so we can prove rollback restored the active DB (not candidate)
+    const candidatePath = path.join(tempDir, "candidate-mutated.sqlite");
+    fs.writeFileSync(candidatePath, candidateBytes);
+    const candidateDb = new DatabaseSync(candidatePath);
+    try {
+      candidateDb
+        .prepare("UPDATE venues SET name = ? WHERE id = ?")
+        .run("Candidate Que No Debe Quedar", setup.venueId);
+    } finally {
+      candidateDb.close();
+    }
+    const mutatedCandidateBytes = fs.readFileSync(candidatePath);
+
+    failOnReopenState.initialDb = db;
+    failOnReopenState.shouldFailOnce = true;
+
+    const rollbackForm = new FormData();
+    rollbackForm.append(
+      "file",
+      new Blob([mutatedCandidateBytes], { type: "application/x-sqlite3" }),
+      "candidate.sqlite",
+    );
+    const failedReopenRes = await localBackupPost(
+      new NextRequest("http://localhost:3000/api/local/backup", {
+        method: "POST",
+        headers: { cookie: ownerCookie },
+        body: rollbackForm,
+      }),
+    );
+    expect(failedReopenRes.status).toBe(500);
+
+    // Active DB must have been rolled back from safetyPath to "Bar Backup Test"
+    const recoveredDb = getLocalDb();
+    const rolledBackRow = recoveredDb
+      .prepare("SELECT name FROM venues WHERE id = ?")
+      .get(setup.venueId) as { name: string } | undefined;
+    expect(rolledBackRow?.name).toBe("Bar Backup Test");
   });
 
   it("POST /api/local/backup creates pre-restore safety backup and atomically replaces active DB", async () => {

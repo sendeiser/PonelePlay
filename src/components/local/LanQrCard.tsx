@@ -50,15 +50,15 @@ export function LanQrCard({ slug, venueName, initialLanUrl = null }: LanQrCardPr
       setPort(detectedPort);
       setLanHosts(hosts);
       setLanUrl(resolvedUrl);
-      if (data.lanIp && !selectedHost) {
-        setSelectedHost(data.lanIp);
+      if (data.lanIp) {
+        setSelectedHost((prev) => prev || data.lanIp || "");
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Error detectando red LAN");
     } finally {
       setLoading(false);
     }
-  }, [selectedHost]);
+  }, []);
 
   useEffect(() => {
     void loadRuntimeInfo();

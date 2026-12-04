@@ -80,16 +80,42 @@ function validateSqliteHeader(bytes: Buffer): boolean {
   );
 }
 
-function verifySqliteQuickCheck(sqlitePath: string): boolean {
+const REQUIRED_CORE_TABLES = ["venues", "venue_settings", "tracks", "local_users"] as const;
+
+function validateStagingSqlite(sqlitePath: string): { ok: true } | { ok: false; error: string } {
   let probeDb: DatabaseSync | null = null;
   try {
     probeDb = new DatabaseSync(sqlitePath, { timeout: 2000 });
     const row = probeDb.prepare("PRAGMA quick_check(1)").get() as
       | { quick_check?: string }
       | undefined;
-    return row?.quick_check === "ok";
+    if (row?.quick_check !== "ok") {
+      return {
+        ok: false,
+        error: "El archivo SQLite está corrupto o falló la verificación de integridad.",
+      };
+    }
+
+    const placeholders = REQUIRED_CORE_TABLES.map(() => "?").join(", ");
+    const tableRows = probeDb
+      .prepare(
+        `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (${placeholders})`,
+      )
+      .all(...REQUIRED_CORE_TABLES) as Array<{ name: string }>;
+
+    if (tableRows.length < REQUIRED_CORE_TABLES.length) {
+      return {
+        ok: false,
+        error: "El archivo SQLite no es un respaldo compatible de PonelePlay.",
+      };
+    }
+
+    return { ok: true };
   } catch {
-    return false;
+    return {
+      ok: false,
+      error: "El archivo SQLite está corrupto o falló la verificación de integridad.",
+    };
   } finally {
     if (probeDb?.isOpen) {
       try {
@@ -196,11 +222,12 @@ export async function POST(req: NextRequest) {
   try {
     fs.writeFileSync(stagingPath, uploadedBytes);
 
-    if (!verifySqliteQuickCheck(stagingPath)) {
+    const validation = validateStagingSqlite(stagingPath);
+    if (!validation.ok) {
       return NextResponse.json(
         {
           ok: false,
-          error: "El archivo SQLite está corrupto o falló la verificación de integridad.",
+          error: validation.error,
         },
         { status: 400 },
       );
@@ -223,9 +250,25 @@ export async function POST(req: NextRequest) {
       throw renameErr;
     }
 
-    removeSqliteSidecars(targetDbPath);
-    const reopened = getLocalDb();
-    ensureDbSchemaReady(reopened);
+    try {
+      removeSqliteSidecars(targetDbPath);
+      const reopened = getLocalDb();
+      ensureDbSchemaReady(reopened);
+      reopened.prepare("SELECT 1 FROM venues LIMIT 1").get();
+    } catch (reopenErr) {
+      closeLocalDb();
+      removeSqliteSidecars(targetDbPath);
+      if (fs.existsSync(safetyPath)) {
+        fs.copyFileSync(safetyPath, targetDbPath);
+      }
+      try {
+        const recovered = getLocalDb();
+        ensureDbSchemaReady(recovered);
+      } catch {
+        // Best-effort recovery of active connection
+      }
+      throw reopenErr;
+    }
 
     return NextResponse.json({
       ok: true,
