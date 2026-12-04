@@ -12,6 +12,7 @@ const {
   waitForLocalServerReady,
   terminateChildProcess,
   createTrayMenuTemplate,
+  createWindowLifecycleController,
 } = lifecycle;
 
 // Embedded 16x16 minimal PNG fallback icon so Tray works even without external icon assets
@@ -25,8 +26,6 @@ function bootDesktopShell() {
   let tray = null;
   let serverChild = null;
   let discoveredPort = null;
-  let serverUrl = null;
-  let isQuitting = false;
 
   const gotSingleInstanceLock = app.requestSingleInstanceLock();
   if (!gotSingleInstanceLock) {
@@ -34,7 +33,7 @@ function bootDesktopShell() {
     return;
   }
 
-  function enterTrayMode() {
+  function destroyMainWindow() {
     // Destroy BrowserWindow completely to free Chromium renderer memory while keeping local-server alive
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.destroy();
@@ -42,64 +41,57 @@ function bootDesktopShell() {
     mainWindow = null;
   }
 
+  const windowController = createWindowLifecycleController({
+    createWindow: ({ url, onClose, onClosed }) => {
+      const win = new BrowserWindow({
+        width: 1280,
+        height: 820,
+        minWidth: 960,
+        minHeight: 640,
+        title: "PonelePlay Local",
+        autoHideMenuBar: true,
+        show: false,
+        webPreferences: {
+          preload: path.join(__dirname, "preload.js"),
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true,
+        },
+      });
+
+      mainWindow = win;
+
+      win.once("ready-to-show", () => {
+        if (!win.isDestroyed()) {
+          win.show();
+        }
+      });
+
+      win.on("close", onClose);
+      win.on("closed", () => {
+        if (mainWindow === win) {
+          mainWindow = null;
+        }
+        onClosed();
+      });
+
+      void win.loadURL(url);
+      return win;
+    },
+    destroyWindow: () => destroyMainWindow(),
+  });
+
+  function enterTrayMode() {
+    windowController.enterTrayMode();
+  }
+
   function createOrRestoreWindow() {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      if (mainWindow.isMinimized()) {
-        mainWindow.restore();
-      }
-      mainWindow.show();
-      mainWindow.focus();
-      return mainWindow;
-    }
-
-    mainWindow = new BrowserWindow({
-      width: 1280,
-      height: 820,
-      minWidth: 960,
-      minHeight: 640,
-      title: "PonelePlay Local",
-      autoHideMenuBar: true,
-      show: false,
-      webPreferences: {
-        preload: path.join(__dirname, "preload.js"),
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: true,
-      },
-    });
-
-    mainWindow.once("ready-to-show", () => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.show();
-      }
-    });
-
-    mainWindow.on("close", (event) => {
-      if (!isQuitting) {
-        event.preventDefault();
-        enterTrayMode();
-      }
-    });
-
-    mainWindow.on("closed", () => {
-      mainWindow = null;
-    });
-
-    if (serverUrl) {
-      void mainWindow.loadURL(serverUrl);
-    }
-
-    return mainWindow;
+    return windowController.createOrRestoreWindow();
   }
 
   async function quitCompletely() {
-    if (isQuitting) return;
-    isQuitting = true;
-
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.destroy();
-      mainWindow = null;
-    }
+    if (windowController.getState().isQuitting) return;
+    windowController.beginQuit();
 
     if (tray && !tray.isDestroyed()) {
       tray.destroy();
@@ -172,7 +164,7 @@ function bootDesktopShell() {
 
     child.once("exit", (code) => {
       serverChild = null;
-      if (!isQuitting) {
+      if (!windowController.getState().isQuitting) {
         console.error(`[PonelePlay Desktop] Local server exited unexpectedly (code ${code})`);
       }
     });
@@ -186,13 +178,13 @@ function bootDesktopShell() {
 
   app.on("window-all-closed", (event) => {
     // Stay alive in System Tray while serverChild runs unless explicitly quitting
-    if (!isQuitting) {
+    if (!windowController.getState().isQuitting) {
       event.preventDefault();
     }
   });
 
   app.on("before-quit", (event) => {
-    if (!isQuitting && serverChild) {
+    if (!windowController.getState().isQuitting && serverChild) {
       event.preventDefault();
       void quitCompletely();
     }
@@ -211,8 +203,7 @@ function bootDesktopShell() {
         timeoutMs: 25000,
         intervalMs: 200,
       });
-      serverUrl = ready.url;
-      createOrRestoreWindow();
+      windowController.setServerReady(ready.url);
     } catch (error) {
       console.error("[PonelePlay Desktop] Failed waiting for local server:", error);
       await quitCompletely();

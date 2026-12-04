@@ -251,6 +251,120 @@ function createTrayMenuTemplate({ onOpen, onMinimizeToTray, onQuit }) {
   ];
 }
 
+/**
+ * Coordinates lazy BrowserWindow creation/restoration around asynchronous
+ * local-server readiness so early tray clicks or second-instance launches
+ * never leave an unloaded blank window.
+ */
+function createWindowLifecycleController({ createWindow, destroyWindow }) {
+  if (typeof createWindow !== "function") {
+    throw new Error("createWindow callback is required");
+  }
+
+  const disposeWindow =
+    typeof destroyWindow === "function"
+      ? destroyWindow
+      : (win) => {
+          if (win && !win.isDestroyed()) {
+            win.destroy();
+          }
+        };
+
+  let activeWindow = null;
+  let serverUrl = null;
+  let loadedUrl = null;
+  let pendingShowWindow = false;
+  let isQuitting = false;
+
+  function enterTrayMode() {
+    pendingShowWindow = false;
+    loadedUrl = null;
+    const win = activeWindow;
+    activeWindow = null;
+    disposeWindow(win);
+  }
+
+  function createOrRestoreWindow() {
+    if (isQuitting) {
+      return null;
+    }
+
+    if (!serverUrl) {
+      pendingShowWindow = true;
+      return null;
+    }
+
+    if (activeWindow && !activeWindow.isDestroyed()) {
+      if (loadedUrl !== serverUrl) {
+        loadedUrl = serverUrl;
+        void activeWindow.loadURL(serverUrl);
+      }
+      if (activeWindow.isMinimized()) {
+        activeWindow.restore();
+      }
+      activeWindow.show();
+      activeWindow.focus();
+      return activeWindow;
+    }
+
+    pendingShowWindow = false;
+    loadedUrl = serverUrl;
+    activeWindow = createWindow({
+      url: serverUrl,
+      onClose: (event) => {
+        if (!isQuitting) {
+          event.preventDefault();
+          enterTrayMode();
+        }
+      },
+      onClosed: () => {
+        activeWindow = null;
+        loadedUrl = null;
+      },
+    });
+
+    return activeWindow;
+  }
+
+  function setServerReady(url) {
+    serverUrl = url;
+    if (pendingShowWindow || !activeWindow || activeWindow.isDestroyed()) {
+      pendingShowWindow = false;
+      return createOrRestoreWindow();
+    }
+    if (loadedUrl !== serverUrl) {
+      loadedUrl = serverUrl;
+      void activeWindow.loadURL(serverUrl);
+      activeWindow.show();
+      activeWindow.focus();
+    }
+    return activeWindow;
+  }
+
+  function beginQuit() {
+    isQuitting = true;
+    pendingShowWindow = false;
+    loadedUrl = null;
+    const win = activeWindow;
+    activeWindow = null;
+    disposeWindow(win);
+  }
+
+  return {
+    createOrRestoreWindow,
+    enterTrayMode,
+    setServerReady,
+    beginQuit,
+    getState: () => ({
+      hasWindow: Boolean(activeWindow && !activeWindow.isDestroyed()),
+      serverUrl,
+      loadedUrl,
+      pendingShowWindow,
+      isQuitting,
+    }),
+  };
+}
+
 module.exports = {
   DEFAULT_PORTS,
   buildLocalServerEnv,
@@ -261,4 +375,5 @@ module.exports = {
   waitForLocalServerReady,
   terminateChildProcess,
   createTrayMenuTemplate,
+  createWindowLifecycleController,
 };

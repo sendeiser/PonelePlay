@@ -274,6 +274,98 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
       }
       expect(calls).toEqual(["open", "tray", "quit"]);
     });
+
+    it("guards createOrRestoreWindow when serverUrl is null so early tray/second-instance never leaves a blank BrowserWindow", () => {
+      const mainModule = require(path.join(WORKSPACE_ROOT, "desktop", "main.js"));
+      expect(typeof mainModule.createWindowLifecycleController).toBe("function");
+
+      const createdWindows: Array<{
+        loadedUrls: string[];
+        showCount: number;
+        focusCount: number;
+        restoreCount: number;
+        destroyed: boolean;
+        minimized: boolean;
+        loadURL: (url: string) => Promise<void>;
+        show: () => void;
+        focus: () => void;
+        restore: () => void;
+        destroy: () => void;
+        isDestroyed: () => boolean;
+        isMinimized: () => boolean;
+      }> = [];
+
+      const controller = mainModule.createWindowLifecycleController({
+        createWindow: ({ url }: { url: string }) => {
+          const win = {
+            loadedUrls: [url],
+            showCount: 0,
+            focusCount: 0,
+            restoreCount: 0,
+            destroyed: false,
+            minimized: false,
+            async loadURL(nextUrl: string) {
+              win.loadedUrls.push(nextUrl);
+            },
+            show() {
+              win.showCount += 1;
+            },
+            focus() {
+              win.focusCount += 1;
+            },
+            restore() {
+              win.minimized = false;
+              win.restoreCount += 1;
+            },
+            destroy() {
+              win.destroyed = true;
+            },
+            isDestroyed() {
+              return win.destroyed;
+            },
+            isMinimized() {
+              return win.minimized;
+            },
+          };
+          createdWindows.push(win);
+          return win;
+        },
+      });
+
+      // Early tray double-click / "Abrir PonelePlay" / second-instance before server is ready
+      const earlyResult = controller.createOrRestoreWindow();
+      expect(earlyResult).toBeNull();
+      expect(createdWindows).toHaveLength(0);
+      expect(controller.getState().pendingShowWindow).toBe(true);
+
+      // Server finishes booting and reports ready URL
+      const readyWin = controller.setServerReady("http://127.0.0.1:3004");
+      expect(readyWin).not.toBeNull();
+      expect(createdWindows).toHaveLength(1);
+      expect(createdWindows[0].loadedUrls).toEqual(["http://127.0.0.1:3004"]);
+      expect(controller.getState().pendingShowWindow).toBe(false);
+      expect(controller.getState().loadedUrl).toBe("http://127.0.0.1:3004");
+
+      // Second-instance / tray open while window exists & is minimized restores and focuses without blank reload
+      createdWindows[0].minimized = true;
+      controller.createOrRestoreWindow();
+      expect(createdWindows).toHaveLength(1);
+      expect(createdWindows[0].restoreCount).toBe(1);
+      expect(createdWindows[0].showCount).toBe(1);
+      expect(createdWindows[0].focusCount).toBe(1);
+      expect(createdWindows[0].loadedUrls).toEqual(["http://127.0.0.1:3004"]);
+
+      // Enter tray mode destroys BrowserWindow to free RAM while keeping serverUrl
+      controller.enterTrayMode();
+      expect(createdWindows[0].destroyed).toBe(true);
+      expect(controller.getState().hasWindow).toBe(false);
+      expect(controller.getState().serverUrl).toBe("http://127.0.0.1:3004");
+
+      // Re-opening from tray recreates BrowserWindow and loads serverUrl again
+      controller.createOrRestoreWindow();
+      expect(createdWindows).toHaveLength(2);
+      expect(createdWindows[1].loadedUrls).toEqual(["http://127.0.0.1:3004"]);
+    });
   });
 
   describe("desktop/scripts/prepare-standalone.mjs", () => {
