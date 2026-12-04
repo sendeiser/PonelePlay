@@ -10,10 +10,14 @@ let cachedClient: ReturnType<typeof createBrowserClient<Database>> | null = null
 let cachedLocalClient: ReturnType<typeof createLocalBrowserClient> | null = null;
 
 function isBrowserLocalRuntime(): boolean {
-  return (
-    process.env.NEXT_PUBLIC_PONELEPLAY_RUNTIME === "local" ||
-    (typeof process !== "undefined" && process.env?.PONELEPLAY_RUNTIME === "local")
-  );
+  if (
+    typeof process !== "undefined" &&
+    process.env &&
+    process.env.PONELEPLAY_RUNTIME !== undefined
+  ) {
+    return process.env.PONELEPLAY_RUNTIME === "local";
+  }
+  return process.env.NEXT_PUBLIC_PONELEPLAY_RUNTIME === "local";
 }
 
 export function createBrowserSupabase() {

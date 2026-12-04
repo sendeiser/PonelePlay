@@ -44,9 +44,62 @@ export type LocalLoginResult =
     };
 
 const MAX_FAILED_ATTEMPTS = 5;
+const MAX_VENUE_PIN_ATTEMPTS = 10;
 const LOCK_DURATION_MS = 5 * 60 * 1000;
 const DUMMY_PASSWORD_HASH =
   "scrypt:00000000000000000000000000000000:0000000000000000000000000000000000000000000000000000000000000000";
+
+interface PinThrottleBucket {
+  failures: number;
+  windowStart: number;
+  lockedUntil: number;
+}
+
+const pinThrottleStore = new WeakMap<DatabaseSync, Map<string, PinThrottleBucket>>();
+
+function getPinThrottleMap(db: DatabaseSync): Map<string, PinThrottleBucket> {
+  let map = pinThrottleStore.get(db);
+  if (!map) {
+    map = new Map<string, PinThrottleBucket>();
+    pinThrottleStore.set(db, map);
+  }
+  return map;
+}
+
+function isBucketLocked(map: Map<string, PinThrottleBucket>, key: string, nowMs: number): boolean {
+  const bucket = map.get(key);
+  if (!bucket) return false;
+  if (bucket.lockedUntil > nowMs) {
+    return true;
+  }
+  if (nowMs - bucket.windowStart > LOCK_DURATION_MS) {
+    map.delete(key);
+  }
+  return false;
+}
+
+function recordBucketFailure(
+  map: Map<string, PinThrottleBucket>,
+  key: string,
+  limit: number,
+  nowMs: number,
+): void {
+  const existing = map.get(key);
+  if (!existing || nowMs - existing.windowStart > LOCK_DURATION_MS) {
+    const failures = 1;
+    map.set(key, {
+      failures,
+      windowStart: nowMs,
+      lockedUntil: failures >= limit ? nowMs + LOCK_DURATION_MS : 0,
+    });
+    return;
+  }
+  const failures = existing.failures + 1;
+  existing.failures = failures;
+  if (failures >= limit) {
+    existing.lockedUntil = nowMs + LOCK_DURATION_MS;
+  }
+}
 
 function resolveDb(explicitDb?: DatabaseSync): DatabaseSync {
   const db = explicitDb ?? getLocalDb();
@@ -357,18 +410,9 @@ export async function loginWithEmailPassword(
  */
 export async function loginWithPin(
   pin: string,
-  options?: { venueId?: string; venueSlug?: string; staffId?: string },
+  options?: { venueId?: string; venueSlug?: string; staffId?: string; clientKey?: string },
   explicitDb?: DatabaseSync,
 ): Promise<LocalLoginResult> {
-  const cleanPin = typeof pin === "string" ? pin.trim() : "";
-  if (!/^\d{4,8}$/.test(cleanPin)) {
-    return {
-      ok: false,
-      error: "PIN inválido.",
-      code: "INVALID_PIN",
-    };
-  }
-
   const db = resolveDb(explicitDb);
   let targetVenueId = options?.venueId?.trim() || "";
   if (!targetVenueId && options?.venueSlug?.trim()) {
@@ -379,6 +423,51 @@ export async function loginWithPin(
       return { ok: false, error: "Local no encontrado.", code: "VENUE_NOT_FOUND" };
     }
     targetVenueId = venue.id;
+  }
+
+  const venueScope = targetVenueId || "default";
+  const clientKey = options?.clientKey?.trim();
+  const throttleMap = getPinThrottleMap(db);
+  const nowMs = Date.now();
+  const venueThrottleKey = `venue:${venueScope}`;
+  const clientThrottleKey = clientKey ? `client:${venueScope}:${clientKey}` : null;
+
+  if (
+    isBucketLocked(throttleMap, venueThrottleKey, nowMs) ||
+    (clientThrottleKey && isBucketLocked(throttleMap, clientThrottleKey, nowMs))
+  ) {
+    return {
+      ok: false,
+      error: "Demasiados intentos fallidos. Esperá unos minutos e intentá nuevamente.",
+      code: "RATE_LIMITED",
+    };
+  }
+
+  const recordPinThrottleFailure = () => {
+    const ts = Date.now();
+    if (clientThrottleKey) {
+      recordBucketFailure(throttleMap, clientThrottleKey, MAX_FAILED_ATTEMPTS, ts);
+      recordBucketFailure(throttleMap, venueThrottleKey, MAX_VENUE_PIN_ATTEMPTS, ts);
+    } else {
+      recordBucketFailure(throttleMap, venueThrottleKey, MAX_FAILED_ATTEMPTS, ts);
+    }
+  };
+
+  const clearPinThrottle = () => {
+    if (clientThrottleKey) {
+      throttleMap.delete(clientThrottleKey);
+    }
+    throttleMap.delete(venueThrottleKey);
+  };
+
+  const cleanPin = typeof pin === "string" ? pin.trim() : "";
+  if (!/^\d{4,8}$/.test(cleanPin)) {
+    recordPinThrottleFailure();
+    return {
+      ok: false,
+      error: "PIN inválido.",
+      code: "INVALID_PIN",
+    };
   }
 
   const candidates: Array<{
@@ -464,6 +553,7 @@ export async function loginWithPin(
       db.prepare(
         `UPDATE "${candidate.table}" SET failed_attempts = 0, locked_until = NULL, last_login_at = ? WHERE id = ?`,
       ).run(now, candidate.id);
+      clearPinThrottle();
 
       const payload = createSessionPayload({
         userId: candidate.id,
@@ -494,6 +584,7 @@ export async function loginWithPin(
   } else {
     verifyPassword(cleanPin, DUMMY_PASSWORD_HASH);
   }
+  recordPinThrottleFailure();
 
   return {
     ok: false,

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
+import { isLocalRuntime } from "../runtime";
 import { hashPassword, verifyPassword } from "../auth/password";
 import {
   getSessionSecret,
@@ -273,6 +274,28 @@ describe("local auth, dual-runtime adapters, middleware, and /api/local routes",
     expect(typeof localBrowser.from).toBe("function");
     expect(typeof localBrowser.rpc).toBe("function");
     expect(localBrowser.auth).toBeDefined();
+
+    // Explicit PONELEPLAY_RUNTIME ("cloud" or "") must override NEXT_PUBLIC_PONELEPLAY_RUNTIME="local"
+    process.env.NEXT_PUBLIC_PONELEPLAY_RUNTIME = "local";
+    for (const explicitOverride of ["cloud", ""]) {
+      process.env.PONELEPLAY_RUNTIME = explicitOverride;
+      expect(isLocalRuntime()).toBe(false);
+      expect(() => parsePublicEnv({})).toThrow(/Missing environment variable/);
+
+      delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+      delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+      expect(() => createAdminSupabase()).toThrow();
+
+      process.env.NEXT_PUBLIC_SUPABASE_URL = "https://example.supabase.co";
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon-key-cloud";
+      process.env.SUPABASE_SERVICE_ROLE_KEY = "service-role-cloud";
+
+      const overriddenAdmin = createAdminSupabase() as unknown as Record<string, unknown>;
+      expect(overriddenAdmin.supabaseUrl).toBe("https://example.supabase.co");
+
+      const overriddenBrowser = createBrowserSupabase() as unknown as Record<string, unknown>;
+      expect(overriddenBrowser.supabaseUrl).toBe("https://example.supabase.co");
+    }
   });
 
   it("middleware protects /panel/* in local mode with Web Crypto HMAC and preserves cloud mode", async () => {
@@ -323,6 +346,15 @@ describe("local auth, dual-runtime adapters, middleware, and /api/local routes",
     const okCookieRes = await middleware(okCookieReq);
     expect(okCookieRes.status).toBe(200);
     expect(okCookieRes.headers.get("location")).toBeNull();
+
+    // Explicit PONELEPLAY_RUNTIME="cloud" or "" overrides NEXT_PUBLIC_PONELEPLAY_RUNTIME="local" in middleware
+    process.env.NEXT_PUBLIC_PONELEPLAY_RUNTIME = "local";
+    for (const overrideVal of ["cloud", ""]) {
+      process.env.PONELEPLAY_RUNTIME = overrideVal;
+      const overrideRes = await middleware(new NextRequest("http://localhost:3000/panel/cabina"));
+      expect(overrideRes.status).toBe(307);
+      expect(new URL(overrideRes.headers.get("location")!).pathname).toBe("/login");
+    }
   });
 
   it("/api/local/* endpoints return 404 when !isLocalRuntime(), enforce query whitelist & RPC auth, and wire browser-adapter", async () => {
@@ -631,7 +663,27 @@ describe("local auth, dual-runtime adapters, middleware, and /api/local routes",
     const staffSetCookie = staffLoginRes.headers.get("set-cookie") || "";
     const staffCookie = `${LOCAL_SESSION_COOKIE_NAME}=${new RegExp(`${LOCAL_SESSION_COOKIE_NAME}=([^;]*)`).exec(staffSetCookie)![1]}`;
 
-    // Staff can generate a ticket code, but cannot create staff or delete tracks
+    // Unauthenticated get_code_history must fail closed with 401 (no active code leaks to LAN guests)
+    const unauthCodeHistory = await localRpcPost(
+      new NextRequest("http://localhost:3000/api/local/rpc", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ fnName: "get_code_history", params: {} }),
+      }),
+    );
+    expect(unauthCodeHistory.status).toBe(401);
+
+    // Authenticated owner get_code_history succeeds
+    const ownerCodeHistory = await localRpcPost(
+      new NextRequest("http://localhost:3000/api/local/rpc", {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: authCookie },
+        body: JSON.stringify({ fnName: "get_code_history", params: {} }),
+      }),
+    );
+    expect(ownerCodeHistory.status).toBe(200);
+
+    // Staff can generate a ticket code and view code history, but cannot create staff or write owner-only tables
     const staffCodeRes = await localRpcPost(
       new NextRequest("http://localhost:3000/api/local/rpc", {
         method: "POST",
@@ -641,6 +693,15 @@ describe("local auth, dual-runtime adapters, middleware, and /api/local routes",
     );
     expect(staffCodeRes.status).toBe(200);
     expect(((await staffCodeRes.json()) as { data: { code: string } }).data.code).toBeTruthy();
+
+    const staffCodeHistory = await localRpcPost(
+      new NextRequest("http://localhost:3000/api/local/rpc", {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: staffCookie },
+        body: JSON.stringify({ fnName: "get_code_history", params: {} }),
+      }),
+    );
+    expect(staffCodeHistory.status).toBe(200);
 
     const staffForbiddenRpc = await localRpcPost(
       new NextRequest("http://localhost:3000/api/local/rpc", {
@@ -654,6 +715,29 @@ describe("local auth, dual-runtime adapters, middleware, and /api/local routes",
     );
     expect(staffForbiddenRpc.status).toBe(403);
 
+    for (const ownerOnlyTable of [
+      "tracks",
+      "venues",
+      "venue_playlists",
+      "playlist_tracks",
+      "fallback_tracks",
+      "player_devices",
+    ]) {
+      const staffForbiddenWrite = await localQueryPost(
+        new NextRequest("http://localhost:3000/api/local/query", {
+          method: "POST",
+          headers: { "content-type": "application/json", cookie: staffCookie },
+          body: JSON.stringify({
+            table: ownerOnlyTable,
+            operation: "update",
+            values: { updated_at: new Date().toISOString() },
+            filters: [{ kind: "eq", col: "id", value: "nonexistent" }],
+          }),
+        }),
+      );
+      expect(staffForbiddenWrite.status).toBe(403);
+    }
+
     // Guest signInAnonymously() provides guest participant ID without granting operator access
     const guestClient = createLocalBrowserClient();
     const anonRes = await guestClient.auth.signInAnonymously();
@@ -663,6 +747,104 @@ describe("local auth, dual-runtime adapters, middleware, and /api/local routes",
     const guestJoin = await guestClient.rpc("join_night", { p_venue_slug: "cabina-norte" });
     expect(guestJoin.error).toBeNull();
     expect((guestJoin.data as { participantId: string }).participantId).toBeTruthy();
+  });
+
+  it("enforces brute-force lockout (429 RATE_LIMITED) on both email+password login and staff PIN login without staffId", async () => {
+    process.env.PONELEPLAY_RUNTIME = "local";
+    const db = getLocalDb();
+    ensureDbSchemaReady(db);
+
+    const setup = await setupInitialOwnerAndVenue(
+      {
+        venueName: "Bar Seguridad",
+        email: "seguridad@bar.com",
+        password: "valid-password-123",
+      },
+      db,
+    );
+
+    executeLocalRpc(
+      db,
+      "owner_create_staff",
+      { p_venue_id: setup.venueId, p_name: "Mozo Turno", p_pin: "135790" },
+      { ownerId: setup.userId },
+    );
+
+    // 1. Email + password brute-force lockout (5 failures -> 429 RATE_LIMITED even for correct password)
+    for (let i = 0; i < 5; i += 1) {
+      const res = await localAuthPost(
+        new NextRequest("http://localhost:3000/api/local/auth", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            action: "login",
+            email: "seguridad@bar.com",
+            password: "wrong-password",
+          }),
+        }),
+      );
+      expect(res.status).toBe(401);
+    }
+
+    const lockedEmailRes = await localAuthPost(
+      new NextRequest("http://localhost:3000/api/local/auth", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "login",
+          email: "seguridad@bar.com",
+          password: "valid-password-123",
+        }),
+      }),
+    );
+    expect(lockedEmailRes.status).toBe(429);
+    const lockedEmailJson = (await lockedEmailRes.json()) as { ok: boolean; code: string };
+    expect(lockedEmailJson.ok).toBe(false);
+    expect(lockedEmailJson.code).toBe("RATE_LIMITED");
+
+    const directLockedEmail = await loginWithEmailPassword(
+      "seguridad@bar.com",
+      "valid-password-123",
+      db,
+    );
+    expect(directLockedEmail.ok).toBe(false);
+    if (!directLockedEmail.ok) {
+      expect(directLockedEmail.code).toBe("RATE_LIMITED");
+    }
+
+    // 2. Staff PIN brute-force rate limit when staffId is omitted (5 failures -> 429 RATE_LIMITED)
+    for (let i = 0; i < 5; i += 1) {
+      const res = await localAuthPost(
+        new NextRequest("http://localhost:3000/api/local/auth", {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-forwarded-for": "192.168.1.50" },
+          body: JSON.stringify({ action: "pin", pin: `00000${i}` }),
+        }),
+      );
+      expect(res.status).toBe(401);
+    }
+
+    const lockedPinRes = await localAuthPost(
+      new NextRequest("http://localhost:3000/api/local/auth", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-forwarded-for": "192.168.1.50" },
+        body: JSON.stringify({ action: "pin", pin: "135790" }),
+      }),
+    );
+    expect(lockedPinRes.status).toBe(429);
+    const lockedPinJson = (await lockedPinRes.json()) as { ok: boolean; code: string };
+    expect(lockedPinJson.ok).toBe(false);
+    expect(lockedPinJson.code).toBe("RATE_LIMITED");
+
+    // Even direct loginWithPin (or IP header rotation for same venue) cannot bypass venue-wide throttle indefinitely
+    for (let i = 0; i < 10; i += 1) {
+      await loginWithPin("999999", { venueId: setup.venueId }, db);
+    }
+    const venueLockedPin = await loginWithPin("135790", { venueId: setup.venueId }, db);
+    expect(venueLockedPin.ok).toBe(false);
+    if (!venueLockedPin.ok) {
+      expect(venueLockedPin.code).toBe("RATE_LIMITED");
+    }
   });
 
   it("browser-safe and Edge-safe modules contain zero node:* imports", () => {

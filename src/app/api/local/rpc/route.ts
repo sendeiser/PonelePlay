@@ -17,6 +17,7 @@ const PRIVILEGED_OPERATOR_RPCS = new Set([
   "list_venue_player_devices",
   "update_tv_device_display",
   "increment_code_prints",
+  "get_code_history",
 ]);
 
 const STAFF_FORBIDDEN_RPCS = new Set([
@@ -42,7 +43,6 @@ const PUBLIC_RPCS = new Set([
   "check_tv_pairing_status",
   "player_state",
   "player_event",
-  "get_code_history",
 ]);
 
 function isPrivilegedRpc(fnName: string): boolean {

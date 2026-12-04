@@ -10,10 +10,10 @@ const DEFAULT_SUPABASE_ANON_KEY =
 const LOCAL_SESSION_COOKIE_NAME = "poneleplay_local_session";
 
 function isLocalEdgeRuntime(): boolean {
-  return (
-    process.env.PONELEPLAY_RUNTIME === "local" ||
-    process.env.NEXT_PUBLIC_PONELEPLAY_RUNTIME === "local"
-  );
+  if (process.env.PONELEPLAY_RUNTIME !== undefined) {
+    return process.env.PONELEPLAY_RUNTIME === "local";
+  }
+  return process.env.NEXT_PUBLIC_PONELEPLAY_RUNTIME === "local";
 }
 
 function decodeBase64UrlToBytes(input: string): Uint8Array<ArrayBuffer> | null {

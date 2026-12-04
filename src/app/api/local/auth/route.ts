@@ -199,12 +199,16 @@ export async function POST(req: NextRequest) {
     const venueId = typeof body.venueId === "string" ? body.venueId : undefined;
     const venueSlug = typeof body.venueSlug === "string" ? body.venueSlug : undefined;
     const staffId = typeof body.staffId === "string" ? body.staffId : undefined;
+    const clientKey =
+      req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+      req.headers.get("x-real-ip")?.trim() ||
+      "local";
 
-    const result = await loginWithPin(pin, { venueId, venueSlug, staffId }, db);
+    const result = await loginWithPin(pin, { venueId, venueSlug, staffId, clientKey }, db);
     if (!result.ok) {
       return NextResponse.json(
         { ok: false, error: result.error, code: result.code },
-        { status: 401 },
+        { status: result.code === "RATE_LIMITED" ? 429 : 401 },
       );
     }
 
