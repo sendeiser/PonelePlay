@@ -5,7 +5,10 @@ import path from "node:path";
  * Returns true only when PonelePlay is explicitly configured for local desktop/LAN execution.
  */
 export function isLocalRuntime(): boolean {
-  return process.env.PONELEPLAY_RUNTIME === "local";
+  return (
+    process.env.PONELEPLAY_RUNTIME === "local" ||
+    process.env.NEXT_PUBLIC_PONELEPLAY_RUNTIME === "local"
+  );
 }
 
 /**
