@@ -56,8 +56,62 @@ async function closeServer(srv: net.Server): Promise<void> {
   await new Promise<void>((resolve) => srv.close(() => resolve()));
 }
 
-async function findFreeTestBasePort(start = 4400): Promise<number> {
-  return findAvailablePort(start, start + 50, "127.0.0.1");
+async function probeTestBind(
+  port: number,
+  host: string | undefined,
+  ignoreUnsupported = false,
+): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    const srv = net.createServer();
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolve(ok);
+    };
+    srv.once("error", (err: NodeJS.ErrnoException) => {
+      if (
+        ignoreUnsupported &&
+        (err.code === "EAFNOSUPPORT" || err.code === "EADDRNOTAVAIL")
+      ) {
+        finish(true);
+        return;
+      }
+      finish(false);
+    });
+    const opts: net.ListenOptions = {
+      port,
+      exclusive: true,
+      ...(host ? { host } : {}),
+    };
+    srv.listen(opts, () => srv.close(() => finish(true)));
+  });
+}
+
+async function isTestPortFreeAllInterfaces(port: number): Promise<boolean> {
+  if (!(await probeTestBind(port, "0.0.0.0"))) return false;
+  if (!(await probeTestBind(port, "127.0.0.1"))) return false;
+  if (!(await probeTestBind(port, "::", true))) return false;
+  if (!(await probeTestBind(port, undefined, true))) return false;
+  return true;
+}
+
+async function findFreeTestBasePort(start = 4400, consecutive = 2): Promise<number> {
+  for (let base = start; base <= start + 200; base += 1) {
+    let allFree = true;
+    for (let offset = 0; offset < consecutive; offset += 1) {
+      if (!(await isTestPortFreeAllInterfaces(base + offset))) {
+        allFree = false;
+        break;
+      }
+    }
+    if (allFree) {
+      return base;
+    }
+  }
+  throw new Error(
+    `No free consecutive test base port (${consecutive}) found starting at ${start}`,
+  );
 }
 
 describe("local network lan-info & unified local server", () => {
@@ -141,12 +195,13 @@ describe("local network lan-info & unified local server", () => {
 
   describe("findAvailablePort", () => {
     it("skips an occupied port and returns the next available port", async () => {
-      const blocker = await listenServer(3900);
+      const basePort = await findFreeTestBasePort(3900, 2);
+      const blocker = await listenServer(basePort);
       openServers.push(blocker);
 
-      const port = await findAvailablePort(3900, 3910);
-      expect(port).toBeGreaterThanOrEqual(3901);
-      expect(port).toBeLessThanOrEqual(3910);
+      const port = await findAvailablePort(basePort, basePort + 10);
+      expect(port).toBeGreaterThanOrEqual(basePort + 1);
+      expect(port).toBeLessThanOrEqual(basePort + 10);
     });
 
     it("skips a port bound specifically on 127.0.0.1 and returns the next free port", async () => {

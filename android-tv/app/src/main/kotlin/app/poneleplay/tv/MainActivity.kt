@@ -48,6 +48,8 @@ import app.poneleplay.tv.sync.SyncPreloadData
 import app.poneleplay.tv.sync.SyncStatusState
 import app.poneleplay.tv.sync.TvSyncListener
 import app.poneleplay.tv.sync.TvSyncSocketClient
+import app.poneleplay.tv.sync.resolveEffectiveCloudWsBaseUrl
+import app.poneleplay.tv.sync.resolveEffectiveServerUrl
 import app.poneleplay.tv.ui.TvPairingScreen
 import app.poneleplay.tv.ui.TvScreen
 import app.poneleplay.tv.ui.TvScreenMode
@@ -353,7 +355,12 @@ fun NativeTvApp(
     onDisplayConfig: (String) -> Unit,
     onExitApp: () -> Unit
 ) {
-    val serverUrl = "https://poneleplay.netlify.app"
+    val defaultCloudServerUrl = "https://poneleplay.netlify.app"
+    val defaultCloudWsUrl = "wss://poneleplay-sync.martinsgons709.workers.dev"
+    var discoveredLanHub by remember { mutableStateOf<DiscoveredLanHub?>(null) }
+    val serverUrl = remember(discoveredLanHub) {
+        resolveEffectiveServerUrl(discoveredLanHub, defaultCloudServerUrl)
+    }
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
 
@@ -463,7 +470,6 @@ fun NativeTvApp(
     var cachedLanPort by remember { mutableStateOf(prefs.getInt("lan_hub_port", 4321).takeIf { it > 0 } ?: 4321) }
     var syncStatus by remember { mutableStateOf(SyncStatusState()) }
     var liveAnchor by remember { mutableStateOf<SyncAnchorData?>(null) }
-    var discoveredLanHub by remember { mutableStateOf<DiscoveredLanHub?>(null) }
     var isScanningLan by remember { mutableStateOf(false) }
     var lanScanStatusText by remember { mutableStateOf<String?>(null) }
     var manualRefreshTick by remember { mutableStateOf(0) }
@@ -759,12 +765,7 @@ fun NativeTvApp(
         client
     }
 
-    LaunchedEffect(lanDiscovery, isPaired, venueSlug) {
-        if (!isPaired || venueSlug.isBlank()) {
-            discoveredLanHub = null
-            lanDiscovery.stop()
-            return@LaunchedEffect
-        }
+    LaunchedEffect(lanDiscovery) {
         lanDiscovery.start()
         // Zero-config background subnet fallback if mDNS and cloud lanEndpoints haven't paired LAN yet
         val autoScanJob = launch {
@@ -791,6 +792,7 @@ fun NativeTvApp(
             }
         } finally {
             autoScanJob.cancel()
+            lanDiscovery.stop()
         }
     }
 
@@ -808,6 +810,10 @@ fun NativeTvApp(
             syncClient.stop()
             return@LaunchedEffect
         }
+        val effectiveCloudWsUrl = resolveEffectiveCloudWsBaseUrl(
+            discoveredHub = discoveredLanHub,
+            cloudWsFallbackUrl = cachedCloudWsUrl.ifBlank { defaultCloudWsUrl }
+        )
         syncClient.configure(
             slug = venueSlug,
             deviceId = prefs.getString("tv_device_id", "") ?: "",
@@ -815,12 +821,13 @@ fun NativeTvApp(
             discoveredLanHost = discoveredLanHub?.host,
             discoveredLanPort = discoveredLanHub?.port ?: cachedLanPort,
             defaultLanPort = cachedLanPort,
-            cloudWsBaseUrl = cachedCloudWsUrl.ifBlank { "wss://poneleplay-sync.martinsgons709.workers.dev" },
+            cloudWsBaseUrl = effectiveCloudWsUrl,
             savedAutoLanHost = savedAutoLanHost.ifBlank { null }
         )
     }
 
     val useLegacySupabaseWs = !syncStatus.connected &&
+        discoveredLanHub?.isLocalMode != true &&
         manualLanHost.isBlank() &&
         discoveredLanHub == null &&
         savedAutoLanHost.isBlank() &&
@@ -920,6 +927,7 @@ fun NativeTvApp(
                 TvScreen(
                     feed = currentFeed,
                     mode = screenMode,
+                    serverUrl = serverUrl,
                     deviceId = prefs.getString("tv_device_id", "") ?: "",
                     showQueue = showQueue,
                     showProposals = showProposals,

@@ -28,8 +28,71 @@ data class DiscoveredLanHub(
     val host: String,
     val port: Int,
     val serviceName: String,
+    val mode: String = "hybrid",
+    val version: String = "",
     val discoveredAtMs: Long = System.currentTimeMillis()
+) {
+    val isLocalMode: Boolean
+        get() = mode.equals("local", ignoreCase = true)
+
+    fun toHttpBaseUrl(): String = "http://$host:$port"
+
+    fun toWsBaseUrl(): String = "ws://$host:$port/ws/sync"
+}
+
+data class ParsedLanHubAttributes(
+    val mode: String = "hybrid",
+    val version: String = "",
+    val txtPort: Int? = null
 )
+
+fun parseDiscoveredLanHubAttributes(
+    attributes: Map<String, ByteArray?>?
+): ParsedLanHubAttributes {
+    if (attributes == null) return ParsedLanHubAttributes()
+    val rawMode = attributes["mode"]
+        ?.toString(Charsets.UTF_8)
+        ?.trim()
+        ?.lowercase()
+        .orEmpty()
+    val mode = if (rawMode == "local") "local" else "hybrid"
+    val version = attributes["version"]
+        ?.toString(Charsets.UTF_8)
+        ?.trim()
+        .orEmpty()
+    val txtPort = attributes["port"]
+        ?.toString(Charsets.UTF_8)
+        ?.trim()
+        ?.toIntOrNull()
+        ?.takeIf { it in 1..65535 }
+    return ParsedLanHubAttributes(
+        mode = mode,
+        version = version,
+        txtPort = txtPort
+    )
+}
+
+fun resolveEffectiveServerUrl(
+    discoveredHub: DiscoveredLanHub?,
+    cloudFallbackUrl: String = "https://poneleplay.netlify.app"
+): String {
+    return if (discoveredHub != null && discoveredHub.isLocalMode) {
+        discoveredHub.toHttpBaseUrl()
+    } else {
+        cloudFallbackUrl
+    }
+}
+
+fun resolveEffectiveCloudWsBaseUrl(
+    discoveredHub: DiscoveredLanHub?,
+    cloudWsFallbackUrl: String = "wss://poneleplay-sync.martinsgons709.workers.dev"
+): String {
+    return if (discoveredHub != null && discoveredHub.isLocalMode) {
+        ""
+    } else {
+        cloudWsFallbackUrl
+    }
+}
 
 /**
  * Discovers PonelePlay LAN Hub instances advertising `_poneleplay._tcp.` on local Wi-Fi/Ethernet.
@@ -163,13 +226,19 @@ class LanDiscoveryManager(context: Context) {
                         ?.hostAddress
                         ?: serviceInfo.host?.hostAddress?.takeIf { !it.contains(':') }
 
-                    val port = serviceInfo.port.takeIf { it > 0 } ?: 4321
+                    val attrs = parseDiscoveredLanHubAttributes(serviceInfo.attributes)
+                    val port = serviceInfo.port.takeIf { it > 0 } ?: attrs.txtPort ?: 4321
                     if (!ipv4.isNullOrBlank()) {
-                        Log.i(TAG, "Discovered LAN Hub at $ipv4:$port (${serviceInfo.serviceName})")
+                        Log.i(
+                            TAG,
+                            "Discovered LAN Hub at $ipv4:$port mode=${attrs.mode} version=${attrs.version} (${serviceInfo.serviceName})"
+                        )
                         _discoveredHub.value = DiscoveredLanHub(
                             host = ipv4,
                             port = port,
-                            serviceName = serviceInfo.serviceName ?: "PonelePlay LAN"
+                            serviceName = serviceInfo.serviceName ?: "PonelePlay LAN",
+                            mode = attrs.mode,
+                            version = attrs.version
                         )
                     }
                     isResolving.set(false)
@@ -200,12 +269,21 @@ class LanDiscoveryManager(context: Context) {
                 val body = conn.inputStream.bufferedReader().use { it.readText() }
                 val json = JSONObject(body)
                 val service = json.optString("service", "")
+                val runtime = json.optString("runtime", "")
                 val ok = json.optBoolean("ok", false)
-                if (ok && (service == "poneleplay-lan-hub" || service.isEmpty())) {
+                if (ok && (service == "poneleplay-lan-hub" || service == "poneleplay-local" || service.isEmpty())) {
+                    val mode = if (runtime.equals("local", ignoreCase = true) || service == "poneleplay-local") {
+                        "local"
+                    } else {
+                        "hybrid"
+                    }
+                    val version = json.optString("version", "")
                     DiscoveredLanHub(
                         host = host,
                         port = port,
-                        serviceName = "Cabina LAN ($host)"
+                        serviceName = if (mode == "local") "PonelePlay Local ($host)" else "Cabina LAN ($host)",
+                        mode = mode,
+                        version = version
                     )
                 } else {
                     null

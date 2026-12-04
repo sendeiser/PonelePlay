@@ -200,6 +200,7 @@ private fun resolveKaraokePresentation(
 fun TvScreen(
     feed: TvFeed,
     mode: TvScreenMode,
+    serverUrl: String = "https://poneleplay.netlify.app",
     deviceId: String = "",
     showQueue: Boolean = true,
     showProposals: Boolean = true,
@@ -554,6 +555,7 @@ fun TvScreen(
             videoId = currentVideoId,
             source = currentSource,
             storagePath = currentStoragePath,
+            serverUrl = serverUrl,
             audioActive = audioActive,
             videoVisible = isKaraokeVideoFullscreen,
             venueSlug = feed.venue.slug,
@@ -592,7 +594,8 @@ fun TvScreen(
                     showProposals = showProposals,
                     theme = theme,
                     scaleFactor = scaleFactor,
-                    syncStatus = syncStatus
+                    syncStatus = syncStatus,
+                    serverUrl = serverUrl
                 )
             }
             TvScreenMode.SALON -> {
@@ -607,7 +610,8 @@ fun TvScreen(
                     karaokeOffsetSec = karaokeOffsetSec,
                     theme = theme,
                     scaleFactor = scaleFactor,
-                    syncStatus = syncStatus
+                    syncStatus = syncStatus,
+                    serverUrl = serverUrl
                 )
             }
         }
@@ -782,7 +786,8 @@ private fun TvModePortadaOverlays(
     showProposals: Boolean = true,
     theme: TvDesignTheme = getTvDesignTheme("neon"),
     scaleFactor: Float = 1.0f,
-    syncStatus: SyncStatusState? = null
+    syncStatus: SyncStatusState? = null,
+    serverUrl: String = "https://poneleplay.netlify.app"
 ) {
     val thumbUrl = feed.nowPlaying?.thumbnailUrl
         ?: feed.nowPlaying?.youtubeVideoId?.takeIf { it.isNotBlank() && !it.startsWith("http") }?.let {
@@ -970,6 +975,7 @@ private fun TvModePortadaOverlays(
                         offsetSec = karaokeOffsetSec,
                         isPaused = feed.playback.isPaused,
                         compact = false,
+                        serverUrl = serverUrl,
                         modifier = Modifier.fillMaxWidth(0.96f)
                     )
                 } else {
@@ -1210,7 +1216,8 @@ private fun TvModeSalonOverlays(
     karaokeOffsetSec: Float = 0f,
     theme: TvDesignTheme = getTvDesignTheme("neon"),
     scaleFactor: Float = 1.0f,
-    syncStatus: SyncStatusState? = null
+    syncStatus: SyncStatusState? = null,
+    serverUrl: String = "https://poneleplay.netlify.app"
 ) {
     val thumbUrl = feed.nowPlaying?.thumbnailUrl
         ?: feed.nowPlaying?.youtubeVideoId?.takeIf { it.isNotBlank() && !it.startsWith("http") }?.let {
@@ -1381,6 +1388,7 @@ private fun TvModeSalonOverlays(
                                     offsetSec = karaokeOffsetSec,
                                     isPaused = feed.playback.isPaused,
                                     compact = true,
+                                    serverUrl = serverUrl,
                                     modifier = Modifier.fillMaxWidth().height(175.dp)
                                 )
                             } else Box(
@@ -2327,10 +2335,11 @@ private fun KaraokeLyricsPanel(
     offsetSec: Float = 0f,
     isPaused: Boolean,
     compact: Boolean = false,
+    serverUrl: String = "https://poneleplay.netlify.app",
     modifier: Modifier = Modifier
 ) {
     val cleanVid = videoId?.trim().orEmpty()
-    val cacheKey = "$cleanVid|${title.trim().lowercase()}|${artist.trim().lowercase()}"
+    val cacheKey = "${serverUrl.trimEnd('/')}|$cleanVid|${title.trim().lowercase()}|${artist.trim().lowercase()}"
     var state by remember(cacheKey) {
         mutableStateOf(nativeLyricsCache[cacheKey] ?: NativeLyricsState(loading = true))
     }
@@ -2351,7 +2360,7 @@ private fun KaraokeLyricsPanel(
                 val encTitle = URLEncoder.encode(cleanTitle, "UTF-8")
                 val encArtist = URLEncoder.encode(artist.trim(), "UTF-8")
                 val vidParam = if (cleanVid.isNotEmpty()) "&videoId=${URLEncoder.encode(cleanVid, "UTF-8")}" else ""
-                val urlStr = "https://poneleplay.netlify.app/api/lyrics?title=$encTitle&artist=$encArtist&duration=${durationSec.coerceAtLeast(0)}$vidParam"
+                val urlStr = "${serverUrl.trimEnd('/')}/api/lyrics?title=$encTitle&artist=$encArtist&duration=${durationSec.coerceAtLeast(0)}$vidParam"
                 val conn = URL(urlStr).openConnection() as HttpURLConnection
                 conn.connectTimeout = 5000
                 conn.readTimeout = 5000
