@@ -8,6 +8,11 @@ import {
   type LyricLine,
   type ParsedLyricsResult,
 } from "@/lib/domain/lyrics";
+import { isLocalRuntime } from "@/lib/local/runtime";
+import {
+  getCachedLyrics,
+  setCachedLyrics,
+} from "@/lib/local/cache/yt-lyrics-cache";
 
 export const dynamic = "force-dynamic";
 
@@ -289,12 +294,23 @@ export async function GET(req: NextRequest) {
     );
   }
 
+  const localMode = isLocalRuntime();
   const { title, artist } = cleanTrackQuery(rawTitle, rawArtist);
   const cacheKey = `${rawVideoId}|${title.toLowerCase()}|${artist.toLowerCase()}`;
 
-  const cached = LYRICS_CACHE.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) {
-    return NextResponse.json({ ok: true, ...cached.value }, { headers: RESPONSE_HEADERS });
+  if (localMode) {
+    const sqliteCached = getCachedLyrics(cacheKey);
+    if (sqliteCached && typeof sqliteCached === "object") {
+      return NextResponse.json(
+        { ok: true, ...(sqliteCached as Record<string, unknown>), cached: true },
+        { headers: RESPONSE_HEADERS },
+      );
+    }
+  } else {
+    const cached = LYRICS_CACHE.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return NextResponse.json({ ok: true, ...cached.value }, { headers: RESPONSE_HEADERS });
+    }
   }
 
   // Launch YouTube captions lookup in parallel with LRCLIB lookup for minimum latency
@@ -411,6 +427,12 @@ export async function GET(req: NextRequest) {
     plainLines: [],
   };
 
-  setCache(cacheKey, output);
+  if (localMode) {
+    if (output.found) {
+      setCachedLyrics(cacheKey, output, CACHE_TTL_MS / 1000);
+    }
+  } else {
+    setCache(cacheKey, output);
+  }
   return NextResponse.json({ ok: true, ...output }, { headers: RESPONSE_HEADERS });
 }

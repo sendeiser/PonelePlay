@@ -2,7 +2,18 @@ import { NextResponse } from "next/server";
 import { parseYoutubeVideoId, parseYoutubePlaylistId } from "@/lib/domain/youtube";
 import { isTrackKaraokeCandidate } from "@/lib/domain/karaoke";
 import { demoSearchCatalog } from "@/lib/demo-data";
-import { fetchYouTubePlaylistServer, type YouTubeSearchResult } from "@/lib/server/youtube-playlist";
+import {
+  fetchYouTubePlaylistServer,
+  type YouTubePlaylistPayload,
+  type YouTubeSearchResult,
+} from "@/lib/server/youtube-playlist";
+import { isLocalRuntime } from "@/lib/local/runtime";
+import {
+  getCachedYouTube,
+  setCachedYouTube,
+} from "@/lib/local/cache/yt-lyrics-cache";
+
+const LOCAL_YT_SEARCH_TTL_SEC = 3600;
 
 export type { YouTubeSearchResult };
 
@@ -240,16 +251,38 @@ export async function GET(request: Request) {
     return NextResponse.json({ results: [] });
   }
 
+  const localMode = isLocalRuntime();
   const cacheKey = `${q.toLowerCase()}__${isKaraoke}`;
-  const cached = getServerCached(cacheKey);
-  if (cached) {
-    return NextResponse.json({ results: cached, cached: true });
+  const localCacheKey = `search:${cacheKey}`;
+
+  if (localMode) {
+    const localCached = getCachedYouTube(localCacheKey);
+    if (localCached) {
+      const payload = Array.isArray(localCached)
+        ? { results: localCached }
+        : (localCached as Record<string, unknown>);
+      return NextResponse.json({ ...payload, cached: true });
+    }
+  } else {
+    const cached = getServerCached(cacheKey);
+    if (cached) {
+      return NextResponse.json({ results: cached, cached: true });
+    }
   }
 
   // 1. YouTube Playlist link or ID check
   const playlistId = parseYoutubePlaylistId(q);
   if (playlistId) {
-    const playlist = await fetchYouTubePlaylistServer(playlistId);
+    let playlist: YouTubePlaylistPayload | null = null;
+    if (localMode) {
+      playlist = getCachedYouTube(`playlist:${playlistId}`) as YouTubePlaylistPayload | null;
+    }
+    if (!playlist) {
+      playlist = await fetchYouTubePlaylistServer(playlistId);
+      if (localMode && playlist && playlist.tracks.length > 0) {
+        setCachedYouTube(`playlist:${playlistId}`, playlist, LOCAL_YT_SEARCH_TTL_SEC);
+      }
+    }
     if (playlist && playlist.tracks.length > 0) {
       const directVideoId = parseYoutubeVideoId(q);
       let singleVideo: YouTubeSearchResult | undefined = undefined;
@@ -281,12 +314,17 @@ export async function GET(request: Request) {
         }
       }
 
-      setServerCached(cacheKey, playlist.tracks);
-      return NextResponse.json({
+      const payload = {
         results: playlist.tracks,
         playlist,
         singleVideo,
-      });
+      };
+      if (localMode) {
+        setCachedYouTube(localCacheKey, payload, LOCAL_YT_SEARCH_TTL_SEC);
+      } else {
+        setServerCached(cacheKey, playlist.tracks);
+      }
+      return NextResponse.json(payload);
     }
   }
 
@@ -300,7 +338,7 @@ export async function GET(request: Request) {
       if (oembedRes.ok) {
         const oembed = await oembedRes.json();
         const title = oembed.title || `Video de YouTube (${directId})`;
-        return NextResponse.json({
+        const payload = {
           results: [
             {
               videoId: directId,
@@ -314,7 +352,11 @@ export async function GET(request: Request) {
               isKaraoke: isKaraoke || isKaraokeVideo(title, oembed.author_name || ""),
             },
           ],
-        });
+        };
+        if (localMode) {
+          setCachedYouTube(localCacheKey, payload, LOCAL_YT_SEARCH_TTL_SEC);
+        }
+        return NextResponse.json(payload);
       }
     } catch {
       // Fallback below
@@ -342,7 +384,11 @@ export async function GET(request: Request) {
       try {
         const apiResults = await searchViaApi(q, apiKey, isKaraoke);
         if (apiResults.length > 0) {
-          setServerCached(cacheKey, apiResults);
+          if (localMode) {
+            setCachedYouTube(localCacheKey, { results: apiResults }, LOCAL_YT_SEARCH_TTL_SEC);
+          } else {
+            setServerCached(cacheKey, apiResults);
+          }
           return NextResponse.json({ results: apiResults });
         }
       } catch {
@@ -352,7 +398,11 @@ export async function GET(request: Request) {
 
     const scrapeResults = await searchViaScrape(q, isKaraoke);
     if (scrapeResults.length > 0) {
-      setServerCached(cacheKey, scrapeResults);
+      if (localMode) {
+        setCachedYouTube(localCacheKey, { results: scrapeResults }, LOCAL_YT_SEARCH_TTL_SEC);
+      } else {
+        setServerCached(cacheKey, scrapeResults);
+      }
       return NextResponse.json({ results: scrapeResults });
     }
   } catch {
@@ -376,7 +426,9 @@ export async function GET(request: Request) {
     views: isKaraoke ? "2.4 M visualizaciones" : undefined,
     viewsCount: isKaraoke ? 2400000 : undefined,
   }));
-  setServerCached(cacheKey, fallbackResults);
+  if (!localMode) {
+    setServerCached(cacheKey, fallbackResults);
+  }
   return NextResponse.json({ results: fallbackResults });
 }
 
