@@ -9,6 +9,7 @@ import {
 } from "../../domain/party";
 import { runInTransaction } from "./connection";
 import { ensureDbSchemaReady } from "./rpc-schema";
+import { createLocalLicensePolicyHook } from "../license/license-service";
 
 export interface LocalRpcError {
   message: string;
@@ -34,17 +35,26 @@ export interface LocalLicensePolicyHook {
     participantKey: string,
   ) => void;
   assertCanOpenNight?: (db: DatabaseSync, venueId: string) => void;
+  onClockRollbackDetected?: (db: DatabaseSync) => void;
 }
 
 const DEFAULT_LICENSE_POLICY_HOOK: LocalLicensePolicyHook = {};
+const ENFORCED_LOCAL_LICENSE_POLICY_HOOK: LocalLicensePolicyHook = createLocalLicensePolicyHook();
 
-let activeLicensePolicyHook: LocalLicensePolicyHook = DEFAULT_LICENSE_POLICY_HOOK;
+let activeLicensePolicyHook: LocalLicensePolicyHook = ENFORCED_LOCAL_LICENSE_POLICY_HOOK;
 
 /**
  * Registers the optional license policy enforcement hook (wired by Task 7 without circular imports).
  */
 export function setLocalLicensePolicyHook(hook: LocalLicensePolicyHook): void {
   activeLicensePolicyHook = hook;
+}
+
+/**
+ * Restores the default Task 7 offline Ed25519 license policy enforcement hook.
+ */
+export function registerLocalLicensePolicyHook(): void {
+  activeLicensePolicyHook = ENFORCED_LOCAL_LICENSE_POLICY_HOOK;
 }
 
 /**
@@ -3189,6 +3199,13 @@ export function executeLocalRpc(
         : /^[A-Z0-9_]+$/.test(msg)
           ? msg
           : "RPC_ERROR";
+    if (explicitCode === "CLOCK_ROLLBACK_DETECTED" && !db.isTransaction) {
+      try {
+        activeLicensePolicyHook.onClockRollbackDetected?.(db);
+      } catch {
+        // Best-effort persistence after transaction rollback
+      }
+    }
     return {
       data: null,
       error: {
