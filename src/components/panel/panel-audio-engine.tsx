@@ -13,12 +13,29 @@ import type { YTPlayerInstance } from "@/types/youtube";
 import { loadYoutubeIframeApi } from "@/components/player/youtube-engine";
 import { resolveVideoId } from "@/components/player/iframe-engine";
 
+/**
+ * Determines whether the Cabina off-screen YouTube iframe should be mounted.
+ * In local desktop mode with `TV_ONLY` audio routing, audio plays exclusively on the TV,
+ * so mounting a muted YouTube/Chromium iframe in Cabina is skipped to save CPU/RAM.
+ */
+export function shouldMountCabinaYoutubeIframe(
+  audioRouting: string,
+  isLocal: boolean,
+): boolean {
+  if (isLocal && audioRouting === "TV_ONLY") {
+    return false;
+  }
+  return true;
+}
+
 export interface PanelAudioEngineProps {
   slug: string;
   currentTrack: PlayerTrack | null;
   isPaused: boolean;
   volume: number; // 0 - 100
   isMuted: boolean;
+  audioRouting?: "BOTH" | "CABINA_ONLY" | "TV_ONLY";
+  isLocalRuntime?: boolean;
   syncConnected?: boolean;
   /** Enable silent pre-buffer hold on track changes only when BOTH Cabina and TV play audio in parallel. */
   useSyncBarrier?: boolean;
@@ -45,6 +62,8 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
       isPaused,
       volume,
       isMuted,
+      audioRouting = "CABINA_ONLY",
+      isLocalRuntime,
       syncConnected = false,
       useSyncBarrier = false,
       onTrackEnded,
@@ -54,6 +73,14 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
     },
     ref,
   ) {
+    const effectiveIsLocal =
+      isLocalRuntime ??
+      (typeof process !== "undefined" &&
+        process.env?.NEXT_PUBLIC_PONELEPLAY_RUNTIME === "local");
+    const shouldMountYoutube = shouldMountCabinaYoutubeIframe(
+      audioRouting,
+      effectiveIsLocal,
+    );
     const containerRef = useRef<HTMLDivElement>(null);
     const html5AudioRef = useRef<HTMLAudioElement>(null);
     const playerRef = useRef<YTPlayerInstance | null>(null);
@@ -291,6 +318,20 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
 
     // Handle YouTube audio initialization and track changes
     useEffect(() => {
+      if (!shouldMountYoutube) {
+        if (playerRef.current) {
+          try {
+            (playerRef.current as unknown as { destroy?: () => void }).destroy?.();
+          } catch {}
+          playerRef.current = null;
+        }
+        ytInitializedRef.current = false;
+        currentVideoIdRef.current = "";
+        if (containerRef.current) {
+          containerRef.current.innerHTML = "";
+        }
+        return;
+      }
       if (!currentTrack || currentTrack.source === "upload") return;
       if (typeof window === "undefined") return;
 
@@ -508,7 +549,7 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
         }
       };
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [currentTrack?.itemId, currentTrack?.youtubeVideoId, currentTrack?.source]);
+    }, [currentTrack?.itemId, currentTrack?.youtubeVideoId, currentTrack?.source, shouldMountYoutube]);
 
     // Handle isPaused changes
     useEffect(() => {
@@ -840,8 +881,8 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
         className="fixed bottom-2 right-2 w-[160px] h-[90px] opacity-0 pointer-events-none overflow-hidden z-0"
         tabIndex={-1}
       >
-        {/* Hidden audio-only YouTube mount */}
-        <div ref={containerRef} className="w-full h-full" />
+        {/* Hidden audio-only YouTube mount (skipped in local TV_ONLY mode) */}
+        {shouldMountYoutube && <div ref={containerRef} className="w-full h-full" />}
         {/* HTML5 audio element for uploaded tracks */}
         <audio ref={html5AudioRef} preload="auto" className="hidden" />
       </div>

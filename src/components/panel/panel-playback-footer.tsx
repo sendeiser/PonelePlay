@@ -104,6 +104,11 @@ export function PanelPlaybackFooter({
   const [audioRouting, setAudioRouting] = useState<"BOTH" | "CABINA_ONLY" | "TV_ONLY">("CABINA_ONLY");
   const audioRoutingRef = useRef<"BOTH" | "CABINA_ONLY" | "TV_ONLY">("CABINA_ONLY");
   audioRoutingRef.current = audioRouting;
+  const [isLocalRuntimeMode, setIsLocalRuntimeMode] = useState(
+    () =>
+      typeof process !== "undefined" &&
+      process.env?.NEXT_PUBLIC_PONELEPLAY_RUNTIME === "local",
+  );
   const [karaokeMode, setKaraokeMode] = useState(false);
   const [karaokeOffsetSec, setKaraokeOffsetSec] = useState(0);
   const [karaokeOverride, setKaraokeOverride] = useState<KaraokeOverrideMode>("auto");
@@ -157,6 +162,25 @@ export function PanelPlaybackFooter({
     nightSource,
     { pollMs: 25_000, connectedPollMs: 45_000 },
   );
+
+  useEffect(() => {
+    if (isLocalRuntimeMode) return;
+    let active = true;
+    fetch("/api/local/runtime-info", { cache: "no-store" })
+      .then(async (res) => {
+        if (!active || !res.ok) return;
+        const data = (await res.json()) as { ok?: boolean; runtime?: string };
+        if (active && data?.ok && data.runtime === "local") {
+          setIsLocalRuntimeMode(true);
+        }
+      })
+      .catch(() => {
+        // Cloud mode: /api/local/runtime-info returns 404 or is unreachable
+      });
+    return () => {
+      active = false;
+    };
+  }, [isLocalRuntimeMode]);
 
   // Load venue fallback tracks so cabina and TV always have music playing
   useEffect(() => {
@@ -1904,6 +1928,8 @@ export function PanelPlaybackFooter({
         isPaused={isPaused}
         volume={volume}
         isMuted={isMuted}
+        audioRouting={audioRouting}
+        isLocalRuntime={isLocalRuntimeMode}
         syncConnected={syncStatus.connected}
         useSyncBarrier={syncStatus.connected && audioRouting === "BOTH"}
         onTrackEnded={() => void handleSkipNextRef.current()}

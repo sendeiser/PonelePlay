@@ -20,6 +20,8 @@ import {
   updatePartyConfig,
 } from "@/lib/api/party-control";
 import { PrintQrModal } from "./print-qr-modal";
+import { LanQrCard } from "@/components/local/LanQrCard";
+import { BackupManagerCard } from "@/components/local/BackupManagerCard";
 
 interface SettingsManagerProps {
   slug: string;
@@ -51,11 +53,42 @@ export function SettingsManager({ slug }: SettingsManagerProps) {
   const [error, setError] = useState<string | null>(null);
 
   const [origin, setOrigin] = useState("https://poneleplay.app");
+  const [isLocalRuntime, setIsLocalRuntime] = useState(
+    () =>
+      typeof process !== "undefined" &&
+      process.env?.NEXT_PUBLIC_PONELEPLAY_RUNTIME === "local",
+  );
+  const [localLanUrl, setLocalLanUrl] = useState<string | null>(null);
 
   useEffect(() => {
     if (typeof window !== "undefined") {
       setOrigin(window.location.origin);
     }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/local/runtime-info", { cache: "no-store" })
+      .then(async (res) => {
+        if (!active || !res.ok) return;
+        const data = (await res.json()) as {
+          ok?: boolean;
+          runtime?: string;
+          lanUrl?: string;
+        };
+        if (active && data?.ok && data.runtime === "local") {
+          setIsLocalRuntime(true);
+          if (typeof data.lanUrl === "string" && data.lanUrl) {
+            setLocalLanUrl(data.lanUrl);
+          }
+        }
+      })
+      .catch(() => {
+        // Cloud mode: /api/local/runtime-info returns 404 or is unreachable
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const clientUrl = venueQrUrl(origin, slug);
@@ -251,6 +284,7 @@ export function SettingsManager({ slug }: SettingsManagerProps) {
   }
 
   return (
+    <div className="space-y-6">
     <form onSubmit={handleSave} className="space-y-6">
       {/* Top Header & Save Actions */}
       <div className="flex flex-col md:flex-row md:items-center justify-between pb-4 border-b border-th-border gap-4">
@@ -901,5 +935,17 @@ export function SettingsManager({ slug }: SettingsManagerProps) {
         venueName={venueName || "Billar Aurora"}
       />
     </form>
+
+    {isLocalRuntime && (
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <LanQrCard
+          slug={slug}
+          venueName={venueName || undefined}
+          initialLanUrl={localLanUrl}
+        />
+        <BackupManagerCard />
+      </div>
+    )}
+    </div>
   );
 }
