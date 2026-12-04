@@ -374,6 +374,34 @@ function splitTopLevelCommas(input: string): string[] {
   return parts;
 }
 
+function parseInFilterValues(value: unknown): unknown[] {
+  if (Array.isArray(value)) {
+    return value;
+  }
+  if (typeof value !== "string") {
+    return [];
+  }
+  let inner = value.trim();
+  if (!inner) return [];
+  if (inner.startsWith("in.")) {
+    inner = inner.slice(3).trim();
+  }
+  if (inner.startsWith("(") && inner.endsWith(")")) {
+    inner = inner.slice(1, -1).trim();
+  }
+  if (!inner) return [];
+  return splitTopLevelCommas(inner).map((item) => {
+    const t = item.trim();
+    if (
+      (t.startsWith('"') && t.endsWith('"') && t.length >= 2) ||
+      (t.startsWith("'") && t.endsWith("'") && t.length >= 2)
+    ) {
+      return t.slice(1, -1);
+    }
+    return t;
+  });
+}
+
 function parseSelectExpression(db: DatabaseSync, table: string, selectStr: string): ParsedSelect {
   const trimmed = selectStr.trim();
   if (!trimmed || trimmed === "*") {
@@ -512,7 +540,7 @@ function buildWhereClause(
           params.push(toSqlValue(table, col, f.value));
         }
       } else if (op === "in") {
-        const arr = Array.isArray(f.value) ? f.value : [];
+        const arr = parseInFilterValues(f.value);
         if (arr.length === 0) {
           parts.push("1 = 1");
         } else {
@@ -935,24 +963,29 @@ export class LocalQueryBuilder<
     return res;
   }
 
-  private normalizeInputRows(table: string): Array<Record<string, unknown>> {
+  private normalizeInputRows(
+    table: string,
+  ): Array<{ row: Record<string, unknown>; hasExplicitId: boolean }> {
     const meta = getTableMeta(table);
     const inputArr = Array.isArray(this.writePayload) ? this.writePayload : [this.writePayload];
     return inputArr.map((raw) => {
-      if (!raw || typeof raw !== "object") {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
         throw new QueryError("Insert/upsert payload must be an object", "PGRST102");
       }
-      const row = { ...(raw as Record<string, unknown>) };
-      if (meta.autoUuidPk && (row.id === undefined || row.id === null || row.id === "")) {
+      const rawObj = raw as Record<string, unknown>;
+      const hasExplicitId =
+        rawObj.id !== undefined && rawObj.id !== null && String(rawObj.id) !== "";
+      const row = { ...rawObj };
+      if (meta.autoUuidPk && !hasExplicitId) {
         row.id = crypto.randomUUID();
       }
-      return row;
+      return { row, hasExplicitId };
     });
   }
 
   private executeInsert(table: string): LocalQueryResult<unknown> {
-    const rows = this.normalizeInputRows(table);
-    if (rows.length === 0) {
+    const normalized = this.normalizeInputRows(table);
+    if (normalized.length === 0) {
       return { data: this.wantReturnRows ? [] : null, error: null };
     }
 
@@ -962,7 +995,7 @@ export class LocalQueryBuilder<
 
     const insertedRaw = runInTransaction(this.db, () => {
       const out: Array<Record<string, unknown>> = [];
-      for (const row of rows) {
+      for (const { row } of normalized) {
         const cols: string[] = [];
         const vals: SQLInputValue[] = [];
         for (const [key, val] of Object.entries(row)) {
@@ -990,9 +1023,8 @@ export class LocalQueryBuilder<
   }
 
   private executeUpsert(table: string): LocalQueryResult<unknown> {
-    const meta = getTableMeta(table);
-    const rows = this.normalizeInputRows(table);
-    if (rows.length === 0) {
+    const normalized = this.normalizeInputRows(table);
+    if (normalized.length === 0) {
       return { data: this.wantReturnRows ? [] : null, error: null };
     }
 
@@ -1006,23 +1038,13 @@ export class LocalQueryBuilder<
             .split(",")
             .map((s) => s.trim())
             .filter(Boolean)
-        : meta.defaultConflictCols
+        : getTableMeta(table).defaultConflictCols
     ).map((c) => assertValidColumn(this.db, table, c));
     const conflictSet = new Set(conflictCols);
 
     const upsertedRaw = runInTransaction(this.db, () => {
       const out: Array<Record<string, unknown>> = [];
-      for (const rawInput of Array.isArray(this.writePayload)
-        ? this.writePayload
-        : [this.writePayload]) {
-        const originalKeys = new Set(
-          Object.keys((rawInput as Record<string, unknown>) ?? {}),
-        );
-        const row = { ...((rawInput as Record<string, unknown>) ?? {}) };
-        if (meta.autoUuidPk && (row.id === undefined || row.id === null || row.id === "")) {
-          row.id = crypto.randomUUID();
-        }
-
+      for (const { row, hasExplicitId } of normalized) {
         const cols: string[] = [];
         const vals: SQLInputValue[] = [];
         for (const [key, val] of Object.entries(row)) {
@@ -1038,7 +1060,7 @@ export class LocalQueryBuilder<
 
         const updateCols = cols.filter((c) => {
           if (conflictSet.has(c)) return false;
-          if (c === "id" && !originalKeys.has("id")) return false;
+          if (c === "id" && !hasExplicitId) return false;
           return true;
         });
 

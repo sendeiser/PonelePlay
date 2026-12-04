@@ -1,6 +1,12 @@
 import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { CODE_ALPHABET, CODE_LENGTH } from "../../domain/codes";
+import { DEFAULT_EXPLICIT_KEYWORDS, findExplicitKeyword } from "../../domain/explicit";
+import {
+  DEFAULT_BAR_PARTY_CONFIG,
+  DEFAULT_PARTY_CONFIG,
+  type PartyConfig,
+} from "../../domain/party";
 import { runInTransaction } from "./connection";
 import { ensureDbSchemaReady } from "./rpc-schema";
 
@@ -283,10 +289,67 @@ function findParticipantInOpenNight(
     .get(key) as ParticipantRow | undefined;
 }
 
-function getEffectiveVoteThreshold(db: DatabaseSync, venueId: string): number {
-  const settings = db
-    .prepare("SELECT venue_type, party_min_votes_to_queue FROM venue_settings WHERE venue_id = ? LIMIT 1")
-    .get(venueId) as { venue_type?: string; party_min_votes_to_queue?: number } | undefined;
+function resolveVenuePartyConfig(
+  db: DatabaseSync,
+  venue: Pick<VenueRow, "id" | "accent_color" | "join_message">,
+  preloadedSettings?: VenueSettingsRow,
+): PartyConfig {
+  const settings =
+    preloadedSettings ??
+    (db
+      .prepare("SELECT * FROM venue_settings WHERE venue_id = ? LIMIT 1")
+      .get(venue.id) as VenueSettingsRow | undefined);
+
+  const inferredPartyFromVenue =
+    venue.accent_color?.toUpperCase() === "#EC4899" ||
+    Boolean(venue.join_message && venue.join_message.toLowerCase().includes("fiesta"));
+
+  const config: PartyConfig = inferredPartyFromVenue
+    ? { ...DEFAULT_PARTY_CONFIG }
+    : { ...DEFAULT_BAR_PARTY_CONFIG };
+
+  if (settings) {
+    config.venueType =
+      settings.venue_type === "party"
+        ? "party"
+        : inferredPartyFromVenue
+          ? "party"
+          : "bar";
+    if (
+      settings.party_mode === "democratic" ||
+      settings.party_mode === "hybrid_turbo" ||
+      settings.party_mode === "party_games"
+    ) {
+      config.partyMode = settings.party_mode;
+    }
+    config.votesPerGuest = Math.max(
+      0,
+      Math.floor(Number(settings.party_votes_per_guest ?? config.votesPerGuest)),
+    );
+    config.minVotesToQueue = Math.max(
+      1,
+      Math.floor(Number(settings.party_min_votes_to_queue ?? config.minVotesToQueue)),
+    );
+    config.allowDedications = Boolean(settings.allow_dedications);
+    config.dedicationRepeats = Math.max(
+      0,
+      Math.floor(Number(settings.dedication_repeats ?? config.dedicationRepeats ?? 2)),
+    );
+    if (
+      settings.dedication_style === "neon" ||
+      settings.dedication_style === "gold" ||
+      settings.dedication_style === "cyber" ||
+      settings.dedication_style === "minimal" ||
+      settings.dedication_style === "love"
+    ) {
+      config.dedicationStyle = settings.dedication_style;
+    }
+    config.allowGuestKaraoke = Boolean(settings.allow_guest_karaoke);
+    config.turboCooldownSeconds = Math.max(
+      1,
+      Math.floor(Number(settings.turbo_cooldown_seconds ?? config.turboCooldownSeconds)),
+    );
+  }
 
   const cfgRow = db
     .prepare(
@@ -296,19 +359,108 @@ function getEffectiveVoteThreshold(db: DatabaseSync, venueId: string): number {
        ORDER BY updated_at DESC, created_at DESC
        LIMIT 1`,
     )
-    .get(venueId) as { description?: string | null } | undefined;
+    .get(venue.id) as { description?: string | null } | undefined;
 
   const cfg = parseJsonObject(cfgRow?.description);
-  const cfgVenueType = typeof cfg?.venueType === "string" && cfg.venueType ? cfg.venueType : null;
-  const venueType = cfgVenueType ?? settings?.venue_type ?? "bar";
-
-  if (venueType !== "party") {
-    return 5;
+  if (cfg) {
+    if (cfg.venueType === "party" || cfg.venueType === "bar") {
+      config.venueType = cfg.venueType;
+    }
+    if (
+      cfg.partyMode === "democratic" ||
+      cfg.partyMode === "hybrid_turbo" ||
+      cfg.partyMode === "party_games"
+    ) {
+      config.partyMode = cfg.partyMode;
+    }
+    if (typeof cfg.votesPerGuest === "number" && Number.isFinite(cfg.votesPerGuest)) {
+      config.votesPerGuest = Math.max(0, Math.floor(cfg.votesPerGuest));
+    }
+    if (typeof cfg.minVotesToQueue === "number" && Number.isFinite(cfg.minVotesToQueue)) {
+      config.minVotesToQueue = Math.max(1, Math.floor(cfg.minVotesToQueue));
+    }
+    if (typeof cfg.allowDedications === "boolean") {
+      config.allowDedications = cfg.allowDedications;
+    }
+    if (typeof cfg.dedicationRepeats === "number" && Number.isFinite(cfg.dedicationRepeats)) {
+      config.dedicationRepeats = Math.max(0, Math.floor(cfg.dedicationRepeats));
+    }
+    if (
+      cfg.dedicationStyle === "neon" ||
+      cfg.dedicationStyle === "gold" ||
+      cfg.dedicationStyle === "cyber" ||
+      cfg.dedicationStyle === "minimal" ||
+      cfg.dedicationStyle === "love"
+    ) {
+      config.dedicationStyle = cfg.dedicationStyle;
+    }
+    if (typeof cfg.allowGuestKaraoke === "boolean") {
+      config.allowGuestKaraoke = cfg.allowGuestKaraoke;
+    }
+    if (typeof cfg.turboCooldownSeconds === "number" && Number.isFinite(cfg.turboCooldownSeconds)) {
+      config.turboCooldownSeconds = Math.max(1, Math.floor(cfg.turboCooldownSeconds));
+    }
+    if (typeof cfg.skipVoteEnabled === "boolean") {
+      config.skipVoteEnabled = cfg.skipVoteEnabled;
+    }
+    if (
+      typeof cfg.skipVotesThreshold === "number" &&
+      Number.isFinite(cfg.skipVotesThreshold) &&
+      cfg.skipVotesThreshold >= 1
+    ) {
+      config.skipVotesThreshold = Math.floor(cfg.skipVotesThreshold);
+    }
+    if ("activeSkipVote" in cfg) {
+      config.activeSkipVote = (cfg.activeSkipVote as PartyConfig["activeSkipVote"]) ?? null;
+    }
+    if ("activeDuel" in cfg) {
+      config.activeDuel = (cfg.activeDuel as PartyConfig["activeDuel"]) ?? null;
+    }
+    if ("activeRoulette" in cfg) {
+      config.activeRoulette = (cfg.activeRoulette as PartyConfig["activeRoulette"]) ?? null;
+    }
   }
 
-  const rawMin = cfg?.minVotesToQueue ?? settings?.party_min_votes_to_queue ?? 1;
-  const parsedMin = Number(rawMin);
-  return Math.max(1, Number.isFinite(parsedMin) ? Math.floor(parsedMin) : 1);
+  return config;
+}
+
+function getEffectiveVoteThreshold(db: DatabaseSync, venueId: string): number {
+  const venue = db
+    .prepare("SELECT id, accent_color, join_message FROM venues WHERE id = ? LIMIT 1")
+    .get(venueId) as Pick<VenueRow, "id" | "accent_color" | "join_message"> | undefined;
+  if (!venue) return 5;
+  const partyConfig = resolveVenuePartyConfig(db, venue);
+  return partyConfig.venueType === "party" ? Math.max(1, partyConfig.minVotesToQueue) : 5;
+}
+
+function clearPlaybackCurrentTrackIfMatching(
+  db: DatabaseSync,
+  venueId: string,
+  nightSessionId: string,
+  itemId: string,
+  trackId: string,
+  ts: string,
+): void {
+  const pb = db
+    .prepare("SELECT current_track FROM venue_playback_state WHERE venue_id = ? LIMIT 1")
+    .get(venueId) as { current_track: string | null } | undefined;
+  if (!pb?.current_track) return;
+
+  const cur = parseJsonObject(pb.current_track);
+  const stillPlaying = db
+    .prepare("SELECT id FROM queue_items WHERE night_session_id = ? AND status = 'playing' LIMIT 1")
+    .get(nightSessionId) as { id: string } | undefined;
+
+  const matchesItem =
+    cur !== null &&
+    (String(cur.itemId ?? "") === itemId ||
+      (!stillPlaying && String(cur.trackId ?? "") === trackId));
+
+  if (!stillPlaying || matchesItem) {
+    db.prepare(
+      "UPDATE venue_playback_state SET current_track = NULL, updated_at = ? WHERE venue_id = ?",
+    ).run(ts, venueId);
+  }
 }
 
 function sanitizeVoteCount(voteCount: number | null | undefined): number {
@@ -627,6 +779,7 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
     const settings = db
       .prepare("SELECT * FROM venue_settings WHERE venue_id = ? LIMIT 1")
       .get(venue.id) as VenueSettingsRow | undefined;
+    const partyConfig = resolveVenuePartyConfig(db, venue, settings);
 
     let night = db
       .prepare(
@@ -644,7 +797,7 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
       .prepare("SELECT * FROM venue_playback_state WHERE venue_id = ? LIMIT 1")
       .get(venue.id) as PlaybackStateRow | undefined;
 
-    const threshold = getEffectiveVoteThreshold(db, venue.id);
+    const threshold = partyConfig.venueType === "party" ? Math.max(1, partyConfig.minVotesToQueue) : 5;
     const roundDuration = settings?.voting_round_seconds ?? 180;
     const roundsEnabled = settings ? Boolean(settings.voting_rounds_enabled) : true;
 
@@ -705,27 +858,40 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
       if (playingRow) {
         nowPlaying = mapQueueViewItem(db, night.id, participantId, playingRow);
       } else if (playback?.current_track) {
-        const cur = parseJsonObject(playback.current_track);
+        const pbUpdatedMs = playback.updated_at ? Date.parse(playback.updated_at) : NaN;
+        const nightOpenedMs = night.opened_at ? Date.parse(night.opened_at) : NaN;
+        const isCurrentNight =
+          Number.isNaN(pbUpdatedMs) || Number.isNaN(nightOpenedMs) || pbUpdatedMs >= nightOpenedMs;
+
+        const cur = isCurrentNight ? parseJsonObject(playback.current_track) : null;
         if (cur && typeof cur.title === "string" && cur.title.trim()) {
-          const src =
-            cur.source === "youtube" || cur.source === "upload" || cur.source === "spotify"
-              ? cur.source
-              : "youtube";
-          nowPlaying = {
-            id: String(cur.itemId ?? "now-playing-manual"),
-            trackId: String(cur.trackId ?? "00000000-0000-0000-0000-000000000000"),
-            title: cur.title,
-            artist: String(cur.artist ?? "YouTube"),
-            source: src,
-            durationSeconds: Number(cur.durationSeconds ?? 210),
-            youtubeVideoId: cur.youtubeVideoId ?? null,
-            storagePath: cur.storagePath ?? null,
-            thumbnailUrl: cur.thumbnailUrl ?? null,
-            voteCount: sanitizeVoteCount(Number(cur.voteCount ?? 0)),
-            createdAt: playback.updated_at ?? nowIso(),
-            status: "playing",
-            myVote: false,
-          };
+          const curItemId = typeof cur.itemId === "string" ? cur.itemId : "";
+          const refItem = curItemId
+            ? (db
+                .prepare("SELECT status FROM queue_items WHERE id = ? AND night_session_id = ? LIMIT 1")
+                .get(curItemId, night.id) as { status: string } | undefined)
+            : undefined;
+          if (!refItem || refItem.status === "playing") {
+            const src =
+              cur.source === "youtube" || cur.source === "upload" || cur.source === "spotify"
+                ? cur.source
+                : "youtube";
+            nowPlaying = {
+              id: String(cur.itemId ?? "now-playing-manual"),
+              trackId: String(cur.trackId ?? "00000000-0000-0000-0000-000000000000"),
+              title: cur.title,
+              artist: String(cur.artist ?? "YouTube"),
+              source: src,
+              durationSeconds: Number(cur.durationSeconds ?? 210),
+              youtubeVideoId: cur.youtubeVideoId ?? null,
+              storagePath: cur.storagePath ?? null,
+              thumbnailUrl: cur.thumbnailUrl ?? null,
+              voteCount: sanitizeVoteCount(Number(cur.voteCount ?? 0)),
+              createdAt: playback.updated_at ?? nowIso(),
+              status: "playing",
+              myVote: false,
+            };
+          }
         }
       }
 
@@ -797,7 +963,9 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
         maxSongDurationSeconds: Math.max(1, settings?.max_song_duration_seconds ?? 480),
         defaultCreditsPerCode: Math.max(1, settings?.default_credits_per_code ?? 5),
         maxCreditsPerCode: Math.max(1, settings?.max_credits_per_code ?? 50),
+        partyConfig,
       },
+      partyConfig,
       player: playerRow?.last_seen_at ? { lastSeenAt: playerRow.last_seen_at } : null,
       serverTime: nowIso(),
     };
@@ -841,16 +1009,24 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
         };
       }
 
+      const partyConfig = resolveVenuePartyConfig(db, venue);
+      const initialCredits =
+        partyConfig.venueType === "party"
+          ? partyConfig.votesPerGuest > 0
+            ? partyConfig.votesPerGuest
+            : 99999
+          : 0;
+
       const participantId = crypto.randomUUID();
       db.prepare(
         `INSERT INTO participants (
           id, venue_id, night_session_id, auth_user_id, credits_balance, proposals_used, created_at, last_seen_at
-        ) VALUES (?, ?, ?, ?, 0, 0, ?, ?)`,
-      ).run(participantId, venue.id, night.id, participantKey, ts, ts);
+        ) VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
+      ).run(participantId, venue.id, night.id, participantKey, initialCredits, ts, ts);
 
       return {
         participantId,
-        credits: 0,
+        credits: initialCredits,
         proposalsUsed: 0,
       };
     });
@@ -944,16 +1120,45 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
         return { error: "night_closed" };
       }
 
+      const venue = db
+        .prepare("SELECT * FROM venues WHERE id = ? LIMIT 1")
+        .get(participant.venue_id) as VenueRow | undefined;
       const settings = db
         .prepare("SELECT * FROM venue_settings WHERE venue_id = ? LIMIT 1")
         .get(participant.venue_id) as VenueSettingsRow | undefined;
 
+      const partyConfig = venue
+        ? resolveVenuePartyConfig(db, venue, settings)
+        : DEFAULT_BAR_PARTY_CONFIG;
       const proposalsEnabled = settings ? Boolean(settings.proposals_enabled) : true;
-      const threshold = getEffectiveVoteThreshold(db, participant.venue_id);
-      const isParty = settings?.venue_type === "party";
+      const isParty = partyConfig.venueType === "party";
+      const threshold = isParty ? Math.max(1, partyConfig.minVotesToQueue) : 5;
+      const maxProposals = Math.max(0, settings?.max_proposals_per_participant ?? 3);
+      const maxQueueSize = Math.max(1, settings?.max_queue_size ?? 30);
+      const maxSongDuration = Math.max(1, settings?.max_song_duration_seconds ?? 480);
+      const explicitFilterEnabled = settings ? Boolean(settings.explicit_filter_enabled) : true;
+
+      let explicitKeywords: readonly string[] = DEFAULT_EXPLICIT_KEYWORDS;
+      if (settings?.explicit_keywords) {
+        try {
+          const parsedKw = JSON.parse(settings.explicit_keywords);
+          if (Array.isArray(parsedKw)) {
+            const cleaned = parsedKw.map((v) => String(v ?? "").trim()).filter(Boolean);
+            if (cleaned.length > 0) {
+              explicitKeywords = cleaned;
+            }
+          }
+        } catch {
+          explicitKeywords = DEFAULT_EXPLICIT_KEYWORDS;
+        }
+      }
 
       if (!proposalsEnabled && !isParty) {
         return { error: "proposals_disabled" };
+      }
+
+      if (participant.proposals_used >= maxProposals) {
+        return { error: "proposal_limit" };
       }
 
       if (!isParty && participant.last_proposed_at) {
@@ -975,6 +1180,19 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
       }
       const artist = String(trackInput.artist ?? "").trim();
       const duration = Number(trackInput.durationSeconds ?? 210);
+
+      if (
+        explicitFilterEnabled &&
+        (Boolean(trackInput.isExplicit) ||
+          Boolean(findExplicitKeyword(`${title} ${artist}`, explicitKeywords)))
+      ) {
+        return { error: "explicit" };
+      }
+
+      if (Number.isFinite(duration) && duration > maxSongDuration) {
+        return { error: "too_long" };
+      }
+
       const thumbnail =
         typeof trackInput.thumbnailUrl === "string" ? trackInput.thumbnailUrl : null;
       const videoId =
@@ -984,6 +1202,10 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
       const storagePath =
         typeof trackInput.storagePath === "string" && trackInput.storagePath.trim()
           ? trackInput.storagePath.trim()
+          : null;
+      const spotifyUri =
+        typeof trackInput.spotifyUri === "string" && trackInput.spotifyUri.trim()
+          ? trackInput.spotifyUri.trim()
           : null;
       const sourceRaw = typeof trackInput.source === "string" ? trackInput.source : "";
       const source: "youtube" | "upload" | "spotify" =
@@ -995,7 +1217,11 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
       const dedupeKey =
         typeof trackInput.dedupeKey === "string" && trackInput.dedupeKey.trim()
           ? trackInput.dedupeKey.trim()
-          : `yt:${videoId ?? title}`;
+          : source === "upload" && storagePath
+            ? `file:${storagePath}`
+            : source === "spotify" && spotifyUri
+              ? `sp:${spotifyUri}`
+              : `yt:${videoId ?? title}`;
 
       const guestName =
         typeof trackInput.guestName === "string" && trackInput.guestName.trim()
@@ -1010,6 +1236,30 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
       let trackRow = db
         .prepare("SELECT id FROM tracks WHERE venue_id = ? AND dedupe_key = ? LIMIT 1")
         .get(participant.venue_id, dedupeKey) as { id: string } | undefined;
+
+      if (trackRow) {
+        const existingActive = db
+          .prepare(
+            `SELECT id FROM queue_items
+             WHERE night_session_id = ? AND track_id = ? AND status IN ('queued', 'playing', 'proposed')
+             LIMIT 1`,
+          )
+          .get(night.id, trackRow.id) as { id: string } | undefined;
+
+        if (existingActive) {
+          return { error: "duplicate_active", trackId: trackRow.id };
+        }
+      }
+
+      const queueCountRow = db
+        .prepare(
+          `SELECT count(*) AS c FROM queue_items
+           WHERE night_session_id = ? AND status IN ('queued', 'proposed')`,
+        )
+        .get(night.id) as { c: number };
+      if (Number(queueCountRow?.c ?? 0) >= maxQueueSize) {
+        return { error: "queue_full" };
+      }
 
       const ts = nowIso();
       if (!trackRow) {
@@ -1036,18 +1286,6 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
         trackRow = { id: newTrackId };
       }
 
-      const existingActive = db
-        .prepare(
-          `SELECT id FROM queue_items
-           WHERE night_session_id = ? AND track_id = ? AND status IN ('queued', 'playing', 'proposed')
-           LIMIT 1`,
-        )
-        .get(night.id, trackRow.id) as { id: string } | undefined;
-
-      if (existingActive) {
-        return { error: "duplicate_active", trackId: trackRow.id };
-      }
-
       const initialStatus = threshold <= 1 ? "queued" : "proposed";
       const queueItemId = crypto.randomUUID();
 
@@ -1072,7 +1310,10 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
       db.prepare(
         `INSERT INTO votes (
           id, venue_id, night_session_id, participant_id, queue_item_id, track_id, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (night_session_id, participant_id, track_id) DO UPDATE SET
+          queue_item_id = excluded.queue_item_id,
+          created_at = excluded.created_at`,
       ).run(
         crypto.randomUUID(),
         participant.venue_id,
@@ -1191,26 +1432,85 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
   },
 
   // 6. cast_party_turbo_vote
-  cast_party_turbo_vote(db, params) {
+  cast_party_turbo_vote(db, params, context) {
     const queueItemId = strParam(params, "p_queue_item_id").trim();
 
     return runInTransaction(db, () => {
       const item = db
-        .prepare("SELECT * FROM queue_items WHERE id = ? LIMIT 1")
+        .prepare(
+          `SELECT qi.id, qi.venue_id, qi.night_session_id, qi.status, qi.vote_count,
+                  ns.status AS night_status
+           FROM queue_items qi
+           JOIN night_sessions ns ON ns.id = qi.night_session_id
+           WHERE qi.id = ?
+           LIMIT 1`,
+        )
         .get(queueItemId) as
         | {
             id: string;
             venue_id: string;
+            night_session_id: string;
             status: string;
             vote_count: number;
+            night_status: string;
           }
         | undefined;
 
       if (!item) {
-        return { error: "item_not_found" };
+        return { ok: false, error: "item_not_found" };
       }
 
-      const threshold = getEffectiveVoteThreshold(db, item.venue_id);
+      if (item.night_status !== "open") {
+        return { ok: false, error: "night_closed" };
+      }
+
+      if (item.status !== "proposed" && item.status !== "queued") {
+        return { ok: false, error: "item_closed" };
+      }
+
+      const venue = db
+        .prepare("SELECT * FROM venues WHERE id = ? LIMIT 1")
+        .get(item.venue_id) as VenueRow | undefined;
+      if (!venue) {
+        return { ok: false, error: "venue_not_found" };
+      }
+
+      const partyConfig = resolveVenuePartyConfig(db, venue);
+      if (partyConfig.venueType !== "party" || partyConfig.partyMode !== "hybrid_turbo") {
+        return { ok: false, error: "turbo_not_enabled" };
+      }
+
+      const explicitPid = optionalStrParam(params, "p_participant_id");
+      const actorKey = explicitPid ?? resolveParticipantKey(params, context);
+      const cooldownSeconds = Math.max(1, partyConfig.turboCooldownSeconds);
+
+      const lastTurbo = db
+        .prepare(
+          `SELECT created_at
+           FROM staff_actions
+           WHERE venue_id = ? AND night_session_id = ? AND action = 'turbo_vote' AND actor_id = ?
+           ORDER BY created_at DESC
+           LIMIT 1`,
+        )
+        .get(item.venue_id, item.night_session_id, actorKey) as
+        | { created_at: string }
+        | undefined;
+
+      if (lastTurbo?.created_at) {
+        const lastMs = Date.parse(lastTurbo.created_at);
+        if (!Number.isNaN(lastMs)) {
+          const elapsed = Math.floor((Date.now() - lastMs) / 1000);
+          if (elapsed < cooldownSeconds) {
+            return {
+              ok: false,
+              error: "turbo_cooldown_active",
+              remainingSeconds: cooldownSeconds - elapsed,
+            };
+          }
+        }
+      }
+
+      const threshold = Math.max(1, partyConfig.minVotesToQueue);
       const baseVotes = sanitizeVoteCount(item.vote_count);
       const newVotes = baseVotes + 3;
       const newStatus = item.status === "proposed" && newVotes >= threshold ? "queued" : item.status;
@@ -1220,6 +1520,15 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
         newStatus,
         item.id,
       );
+
+      recordStaffAction(db, {
+        venueId: item.venue_id,
+        nightSessionId: item.night_session_id,
+        actorKind: "system",
+        actorId: actorKey,
+        action: "turbo_vote",
+        payload: { queueItemId: item.id, newVotes, newStatus },
+      });
 
       return {
         itemId: item.id,
@@ -1539,7 +1848,13 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
         ) VALUES (?, ?, 'open', 'owner', ?, ?, ?, 1)`,
       ).run(nightId, venue.id, venue.owner_id, ts, ts);
 
-      db.prepare("INSERT OR IGNORE INTO venue_playback_state (venue_id) VALUES (?)").run(venue.id);
+      db.prepare(
+        `INSERT INTO venue_playback_state (venue_id, current_track, updated_at)
+         VALUES (?, NULL, ?)
+         ON CONFLICT (venue_id) DO UPDATE SET
+           current_track = NULL,
+           updated_at = excluded.updated_at`,
+      ).run(venue.id, ts);
 
       recordStaffAction(db, {
         venueId: venue.id,
@@ -1597,6 +1912,10 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
       db.prepare(
         "UPDATE participants SET credits_balance = 0 WHERE night_session_id = ? AND credits_balance > 0",
       ).run(night.id);
+
+      db.prepare(
+        "UPDATE venue_playback_state SET current_track = NULL, updated_at = ? WHERE venue_id = ?",
+      ).run(ts, venue.id);
 
       recordStaffAction(db, {
         venueId: venue.id,
@@ -1663,11 +1982,12 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
 
     const topTracks = db
       .prepare(
-        `SELECT t.title, t.artist, qi.vote_count AS votes
+        `SELECT t.title, t.artist,
+                CASE WHEN qi.vote_count >= 9999 THEN 0 ELSE qi.vote_count END AS votes
          FROM queue_items qi
          JOIN tracks t ON t.id = qi.track_id
          WHERE qi.night_session_id = ?
-         ORDER BY qi.vote_count DESC
+         ORDER BY votes DESC, qi.vote_count DESC
          LIMIT 5`,
       )
       .all(night.id) as Array<{ title: string; artist: string; votes: number }>;
@@ -1733,6 +2053,20 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
           ts,
           item.id,
         );
+        if (item.status === "playing") {
+          db.prepare(
+            "UPDATE venue_playback_state SET current_track = NULL, updated_at = ? WHERE venue_id = ?",
+          ).run(ts, item.venue_id);
+        } else {
+          clearPlaybackCurrentTrackIfMatching(
+            db,
+            item.venue_id,
+            item.night_session_id,
+            item.id,
+            item.track_id,
+            ts,
+          );
+        }
       } else {
         if (item.status !== "queued" && item.status !== "proposed") {
           return { ok: false, error: "not_queued" };
@@ -1951,6 +2285,8 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
             ? (payload.track as Record<string, unknown>)
             : null;
         if (incoming && typeof incoming.title === "string" && incoming.title.trim()) {
+          const asPlaylistTrack = Boolean(payload.asPlaylistTrack);
+          const targetVoteCount = asPlaylistTrack ? 0 : 99999;
           const trackId = resolveOrCreatePlaybackTrack(db, venue.id, incoming);
           const night = db
             .prepare(
@@ -1961,22 +2297,29 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
           if (night) {
             const existingItem = db
               .prepare(
-                "SELECT id, vote_count FROM queue_items WHERE night_session_id = ? AND track_id = ? AND status IN ('queued', 'playing') LIMIT 1",
+                "SELECT id, status, vote_count FROM queue_items WHERE night_session_id = ? AND track_id = ? AND status IN ('queued', 'playing', 'proposed') LIMIT 1",
               )
-              .get(night.id, trackId) as { id: string; vote_count: number } | undefined;
+              .get(night.id, trackId) as
+              | { id: string; status: string; vote_count: number }
+              | undefined;
 
             if (existingItem) {
-              db.prepare("UPDATE queue_items SET status = 'queued', vote_count = ? WHERE id = ?").run(
-                sanitizeVoteCount(existingItem.vote_count),
-                existingItem.id,
-              );
+              if (existingItem.status !== "playing") {
+                const nextVoteCount = asPlaylistTrack
+                  ? sanitizeVoteCount(existingItem.vote_count)
+                  : targetVoteCount;
+                db.prepare("UPDATE queue_items SET status = 'queued', vote_count = ? WHERE id = ?").run(
+                  nextVoteCount,
+                  existingItem.id,
+                );
+              }
             } else {
               db.prepare(
                 `INSERT INTO queue_items (
                   id, venue_id, night_session_id, track_id, proposed_by_participant_id,
                   status, vote_count, created_at
-                ) VALUES (?, ?, ?, ?, NULL, 'queued', 0, ?)`,
-              ).run(crypto.randomUUID(), venue.id, night.id, trackId, ts);
+                ) VALUES (?, ?, ?, ?, NULL, 'queued', ?, ?)`,
+              ).run(crypto.randomUUID(), venue.id, night.id, trackId, targetVoteCount, ts);
             }
           }
         }
@@ -2139,9 +2482,11 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
              LIMIT 1`,
           )
           .get(night.id) as Record<string, unknown> | undefined;
-        nowPlaying = playing ?? null;
+        nowPlaying = playing
+          ? { ...playing, voteCount: sanitizeVoteCount(Number(playing.voteCount ?? 0)) }
+          : null;
 
-        queue = db
+        const rawQueue = db
           .prepare(
             `SELECT qi.id AS itemId, t.id AS trackId, t.title, t.artist, t.source,
                     t.duration_seconds AS durationSeconds, t.youtube_video_id AS youtubeVideoId,
@@ -2154,6 +2499,10 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
              LIMIT 10`,
           )
           .all(night.id) as Array<Record<string, unknown>>;
+        queue = rawQueue.map((row) => ({
+          ...row,
+          voteCount: sanitizeVoteCount(Number(row.voteCount ?? 0)),
+        }));
       }
 
       const fallback = db
@@ -2217,8 +2566,10 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
       }
 
       const item = db
-        .prepare("SELECT * FROM queue_items WHERE id = ? LIMIT 1")
-        .get(itemId) as { id: string; night_session_id: string } | undefined;
+        .prepare("SELECT id, venue_id, night_session_id, track_id FROM queue_items WHERE id = ? LIMIT 1")
+        .get(itemId) as
+        | { id: string; venue_id: string; night_session_id: string; track_id: string }
+        | undefined;
       if (!item) {
         return { ok: false, error: "not_found" };
       }
@@ -2235,10 +2586,26 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
         db.prepare(
           "UPDATE queue_items SET status = 'played', ended_at = ? WHERE id = ? AND status = 'playing'",
         ).run(ts, item.id);
+        clearPlaybackCurrentTrackIfMatching(
+          db,
+          item.venue_id,
+          item.night_session_id,
+          item.id,
+          item.track_id,
+          ts,
+        );
       } else if (action === "failed") {
         db.prepare("UPDATE queue_items SET status = 'failed', ended_at = ? WHERE id = ?").run(
           ts,
           item.id,
+        );
+        clearPlaybackCurrentTrackIfMatching(
+          db,
+          item.venue_id,
+          item.night_session_id,
+          item.id,
+          item.track_id,
+          ts,
         );
       }
 
@@ -2625,9 +2992,7 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
         return { ok: false, error: "venue_not_found" };
       }
 
-      const settings = db
-        .prepare("SELECT party_votes_per_guest FROM venue_settings WHERE venue_id = ? LIMIT 1")
-        .get(venue.id) as { party_votes_per_guest?: number } | undefined;
+      const partyConfig = resolveVenuePartyConfig(db, venue);
 
       const night = db
         .prepare(
@@ -2635,7 +3000,7 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
         )
         .get(venue.id) as { id: string } | undefined;
 
-      const votesPerGuest = settings?.party_votes_per_guest ?? 0;
+      const votesPerGuest = partyConfig.votesPerGuest;
       const newCredits = votesPerGuest > 0 ? votesPerGuest : 99999;
 
       if (night) {

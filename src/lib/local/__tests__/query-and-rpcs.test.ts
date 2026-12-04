@@ -278,6 +278,16 @@ describe("local SQLite query builder, 30 transactional RPCs and admin adapter", 
     expect(orErr).toBeNull();
     expect(orRows).toHaveLength(2);
 
+    // .not(col, "in", "(...)") supports PostgREST string list syntax as well as arrays
+    const { data: notInStrRows, error: notInStrErr } = await client
+      .from("tracks")
+      .select("id")
+      .eq("venue_id", venueId)
+      .not("youtube_video_id", "in", "(vid1,vid2)");
+    expect(notInStrErr).toBeNull();
+    expect(notInStrRows).toHaveLength(1);
+    expect((notInStrRows as Array<{ id: string }>)[0].id).toBe(track3.id);
+
     const { data: headData, count: exactCount, error: countErr } = await client
       .from("tracks")
       .select("id", { count: "exact", head: true })
@@ -331,6 +341,7 @@ describe("local SQLite query builder, 30 transactional RPCs and admin adapter", 
       .from("venue_playlists")
       .upsert(
         {
+          id: undefined,
           venue_id: venueId,
           name: "__party_config__",
           description: JSON.stringify({ venueType: "party", minVotesToQueue: 2 }),
@@ -385,6 +396,27 @@ describe("local SQLite query builder, 30 transactional RPCs and admin adapter", 
     expect((plWithCounts as { playlist_tracks: Array<{ count: number }> }).playlist_tracks).toEqual([
       { count: 2 },
     ]);
+
+    // Upserting with id: undefined on ("venue_id,name") preserves PK and child playlist_tracks FK
+    const { data: upsertedUserPl, error: upsertedUserPlErr } = await client
+      .from("venue_playlists")
+      .upsert(
+        {
+          id: undefined,
+          venue_id: venueId,
+          name: "Rock Nacional",
+          description: "Actualizada sin cambiar PK",
+          is_active: true,
+        },
+        { onConflict: "venue_id,name" },
+      )
+      .select("id, playlist_tracks(count)")
+      .single();
+    expect(upsertedUserPlErr).toBeNull();
+    expect((upsertedUserPl as { id: string }).id).toBe(plId);
+    expect(
+      (upsertedUserPl as { playlist_tracks: Array<{ count: number }> }).playlist_tracks,
+    ).toEqual([{ count: 2 }]);
 
     // Update & Delete
     const { data: updatedTrack } = await client
@@ -546,9 +578,24 @@ describe("local SQLite query builder, 30 transactional RPCs and admin adapter", 
       .get(proposed.itemId) as { vote_count: number };
     expect(voteCountInDb.vote_count).toBe(2);
 
-    // 6. cast_party_turbo_vote (+3 votes -> reaches 5 threshold -> promoted to 'queued')
+    // 6. cast_party_turbo_vote rejects bar mode, then promotes (+3 -> 5 -> queued) in hybrid_turbo
+    const turboBarErr = executeLocalRpc(db, "cast_party_turbo_vote", {
+      p_queue_item_id: proposed.itemId,
+      p_participant_key: "guest-1",
+    });
+    expect(turboBarErr.data).toEqual({ ok: false, error: "turbo_not_enabled" });
+
+    executeLocalRpc(db, "update_party_settings", {
+      p_venue_slug: "mi-bar",
+      p_patch: {
+        venueType: "party",
+        partyMode: "hybrid_turbo",
+        minVotesToQueue: 5,
+      },
+    });
     const turboRes = executeLocalRpc(db, "cast_party_turbo_vote", {
       p_queue_item_id: proposed.itemId,
+      p_participant_key: "guest-1",
     });
     expect(turboRes.error).toBeNull();
     expect(turboRes.data).toEqual({
@@ -556,6 +603,13 @@ describe("local SQLite query builder, 30 transactional RPCs and admin adapter", 
       voteCount: 5,
       status: "queued",
       promotedToQueue: true,
+    });
+    executeLocalRpc(db, "update_party_settings", {
+      p_venue_slug: "mi-bar",
+      p_patch: {
+        venueType: "bar",
+        partyMode: "democratic",
+      },
     });
 
     // 7. Propose another track by guest-2 and force-resolve voting round
@@ -881,5 +935,445 @@ describe("local SQLite query builder, 30 transactional RPCs and admin adapter", 
     const removeRes = await admin.storage.from("track-audio").remove([storagePath]);
     expect(removeRes.error).toBeNull();
     expect(fs.existsSync(path.join(tempDir, "media", venueId, "song-1.mp3"))).toBe(false);
+  });
+
+  it("enforces propose_track venue_settings limits, upload dedupeKey, and allows re-proposing played/skipped/vetoed tracks without votes UNIQUE crash", () => {
+    const db = getLocalDb();
+    const { venueId } = seedVenue(db, "limits-bar");
+    executeLocalRpc(db, "owner_open_night", { p_venue_slug: "limits-bar" });
+    executeLocalRpc(db, "join_night", { p_venue_slug: "limits-bar", p_participant_key: "g1" });
+    executeLocalRpc(db, "join_night", { p_venue_slug: "limits-bar", p_participant_key: "g2" });
+
+    // Configure strict limits for testing
+    db.prepare(
+      `UPDATE venue_settings
+       SET explicit_filter_enabled = 1,
+           explicit_keywords = ?,
+           max_song_duration_seconds = 300,
+           max_queue_size = 2,
+           max_proposals_per_participant = 3
+       WHERE venue_id = ?`,
+    ).run(JSON.stringify(["prohibida", "puta"]), venueId);
+
+    // 1. Explicit filter rejects keyword & explicit flag
+    const explicitKwRes = executeLocalRpc(db, "propose_track", {
+      p_venue_slug: "limits-bar",
+      p_participant_key: "g1",
+      p_track: {
+        title: "Cancion Prohibida",
+        artist: "Banda X",
+        durationSeconds: 180,
+        youtubeVideoId: "exp1",
+      },
+    });
+    expect(explicitKwRes.data).toEqual({ error: "explicit" });
+
+    const explicitFlagRes = executeLocalRpc(db, "propose_track", {
+      p_venue_slug: "limits-bar",
+      p_participant_key: "g1",
+      p_track: {
+        title: "Tema Limpio",
+        artist: "Artista",
+        durationSeconds: 180,
+        youtubeVideoId: "exp2",
+        isExplicit: true,
+      },
+    });
+    expect(explicitFlagRes.data).toEqual({ error: "explicit" });
+
+    // 2. Duration limit rejects too_long
+    const tooLongRes = executeLocalRpc(db, "propose_track", {
+      p_venue_slug: "limits-bar",
+      p_participant_key: "g1",
+      p_track: {
+        title: "Tema Largo",
+        artist: "Artista",
+        durationSeconds: 301,
+        youtubeVideoId: "long1",
+      },
+    });
+    expect(tooLongRes.data).toEqual({ error: "too_long" });
+
+    // 3. Upload track derives file:<storagePath> dedupe_key when dedupeKey omitted
+    const uploadProp = executeLocalRpc(db, "propose_track", {
+      p_venue_slug: "limits-bar",
+      p_participant_key: "g1",
+      p_track: {
+        source: "upload",
+        title: "Mi Tema Local",
+        artist: "DJ Local",
+        durationSeconds: 200,
+        storagePath: `${venueId}/local-hit.mp3`,
+      },
+    });
+    expect(uploadProp.error).toBeNull();
+    const uploadItem = uploadProp.data as { itemId: string; trackId: string };
+    const uploadTrackRow = db
+      .prepare("SELECT dedupe_key, source, storage_path FROM tracks WHERE id = ?")
+      .get(uploadItem.trackId) as {
+      dedupe_key: string;
+      source: string;
+      storage_path: string;
+    };
+    expect(uploadTrackRow).toEqual({
+      dedupe_key: `file:${venueId}/local-hit.mp3`,
+      source: "upload",
+      storage_path: `${venueId}/local-hit.mp3`,
+    });
+
+    // Clear cooldown for g1 so re-proposal/limit assertions are deterministic
+    db.prepare("UPDATE participants SET last_proposed_at = NULL WHERE venue_id = ?").run(venueId);
+
+    // Re-proposing after played / skipped / vetoed succeeds without UNIQUE crash on votes
+    for (const endStatus of ["played", "skipped", "vetoed"] as const) {
+      db.prepare("UPDATE queue_items SET status = ? WHERE venue_id = ? AND track_id = ?").run(
+        endStatus,
+        venueId,
+        uploadItem.trackId,
+      );
+      db.prepare("UPDATE participants SET last_proposed_at = NULL, proposals_used = 0 WHERE venue_id = ?").run(
+        venueId,
+      );
+      const repropose = executeLocalRpc(db, "propose_track", {
+        p_venue_slug: "limits-bar",
+        p_participant_key: "g1",
+        p_track: {
+          source: "upload",
+          title: "Mi Tema Local",
+          artist: "DJ Local",
+          durationSeconds: 200,
+          storagePath: `${venueId}/local-hit.mp3`,
+        },
+      });
+      expect(repropose.error).toBeNull();
+      expect((repropose.data as { trackId: string }).trackId).toBe(uploadItem.trackId);
+    }
+
+    // 4. Queue size limit rejects queue_full once max_queue_size = 2 is reached
+    db.prepare("UPDATE participants SET last_proposed_at = NULL WHERE venue_id = ?").run(venueId);
+    const secondItem = executeLocalRpc(db, "propose_track", {
+      p_venue_slug: "limits-bar",
+      p_participant_key: "g1",
+      p_track: {
+        title: "Segundo Tema",
+        artist: "Artista 2",
+        durationSeconds: 180,
+        youtubeVideoId: "q2",
+      },
+    });
+    expect(secondItem.error).toBeNull();
+
+    const thirdQueueFull = executeLocalRpc(db, "propose_track", {
+      p_venue_slug: "limits-bar",
+      p_participant_key: "g2",
+      p_track: {
+        title: "Tercer Tema",
+        artist: "Artista 3",
+        durationSeconds: 180,
+        youtubeVideoId: "q3",
+      },
+    });
+    expect(thirdQueueFull.data).toEqual({ error: "queue_full" });
+
+    // 5. max_proposals_per_participant rejects proposal_limit (raise queue cap to isolate limit)
+    db.prepare("UPDATE venue_settings SET max_queue_size = 30, max_proposals_per_participant = 2 WHERE venue_id = ?").run(
+      venueId,
+    );
+    db.prepare("UPDATE participants SET last_proposed_at = NULL WHERE venue_id = ?").run(venueId);
+    const limitReached = executeLocalRpc(db, "propose_track", {
+      p_venue_slug: "limits-bar",
+      p_participant_key: "g1",
+      p_track: {
+        title: "Cuarto Tema",
+        artist: "Artista 4",
+        durationSeconds: 180,
+        youtubeVideoId: "q4",
+      },
+    });
+    expect(limitReached.data).toEqual({ error: "proposal_limit" });
+  });
+
+  it("clears stale venue_playback_state.current_track across finished/failed/skip/close/reopen and supports enqueue_top priority without downgrading playing", () => {
+    const db = getLocalDb();
+    const { venueId } = seedVenue(db, "pb-bar");
+    executeLocalRpc(db, "owner_open_night", { p_venue_slug: "pb-bar" });
+    const paired = executeLocalRpc(db, "owner_pair_player", {
+      p_venue_id: venueId,
+      p_name: "TV Cabina",
+    });
+    const tvToken = (paired.data as { token: string }).token;
+
+    // 1. play_now -> player_event("finished") clears nowPlaying
+    executeLocalRpc(db, "send_playback_command", {
+      p_venue_slug: "pb-bar",
+      p_command: "play_now",
+      p_payload: {
+        track: { title: "Track Finish", artist: "DJ", youtubeVideoId: "fin1", durationSeconds: 180 },
+      },
+    });
+    const state1 = executeLocalRpc(db, "get_night_state", { p_venue_slug: "pb-bar" });
+    const np1 = (state1.data as { nowPlaying: { id: string } | null }).nowPlaying;
+    expect(np1).not.toBeNull();
+
+    executeLocalRpc(db, "player_event", {
+      p_token: tvToken,
+      p_action: "finished",
+      p_item_id: np1!.id,
+    });
+    const stateAfterFinish = executeLocalRpc(db, "get_night_state", { p_venue_slug: "pb-bar" });
+    expect((stateAfterFinish.data as { nowPlaying: unknown }).nowPlaying).toBeNull();
+
+    // 2. play_now -> player_event("failed") clears nowPlaying
+    executeLocalRpc(db, "send_playback_command", {
+      p_venue_slug: "pb-bar",
+      p_command: "play_now",
+      p_payload: {
+        track: { title: "Track Fail", artist: "DJ", youtubeVideoId: "fail1", durationSeconds: 180 },
+      },
+    });
+    const np2 = (
+      executeLocalRpc(db, "get_night_state", { p_venue_slug: "pb-bar" }).data as {
+        nowPlaying: { id: string } | null;
+      }
+    ).nowPlaying;
+    executeLocalRpc(db, "player_event", {
+      p_token: tvToken,
+      p_action: "failed",
+      p_item_id: np2!.id,
+    });
+    expect(
+      (
+        executeLocalRpc(db, "get_night_state", { p_venue_slug: "pb-bar" }).data as {
+          nowPlaying: unknown;
+        }
+      ).nowPlaying,
+    ).toBeNull();
+
+    // 3. play_now -> owner_queue_action("skip") clears nowPlaying
+    executeLocalRpc(db, "send_playback_command", {
+      p_venue_slug: "pb-bar",
+      p_command: "play_now",
+      p_payload: {
+        track: { title: "Track Skip", artist: "DJ", youtubeVideoId: "skip1", durationSeconds: 180 },
+      },
+    });
+    const np3 = (
+      executeLocalRpc(db, "get_night_state", { p_venue_slug: "pb-bar" }).data as {
+        nowPlaying: { id: string } | null;
+      }
+    ).nowPlaying;
+    executeLocalRpc(db, "owner_queue_action", { p_item_id: np3!.id, p_action: "skip" });
+    expect(
+      (
+        executeLocalRpc(db, "get_night_state", { p_venue_slug: "pb-bar" }).data as {
+          nowPlaying: unknown;
+        }
+      ).nowPlaying,
+    ).toBeNull();
+
+    // 4. play_now -> close + open new night never leaks yesterday's current_track
+    executeLocalRpc(db, "send_playback_command", {
+      p_venue_slug: "pb-bar",
+      p_command: "play_now",
+      p_payload: {
+        track: { title: "Ayer Track", artist: "DJ", youtubeVideoId: "old1", durationSeconds: 180 },
+      },
+    });
+    executeLocalRpc(db, "owner_close_night", { p_venue_slug: "pb-bar" });
+    executeLocalRpc(db, "owner_open_night", { p_venue_slug: "pb-bar" });
+    expect(
+      (
+        executeLocalRpc(db, "get_night_state", { p_venue_slug: "pb-bar" }).data as {
+          nowPlaying: unknown;
+        }
+      ).nowPlaying,
+    ).toBeNull();
+
+    // 5. enqueue_top sorts ahead of voted tracks, promotes 'proposed', displays 0 votes, and doesn't downgrade 'playing'
+    executeLocalRpc(db, "join_night", { p_venue_slug: "pb-bar", p_participant_key: "g1" });
+    const propRes = executeLocalRpc(db, "propose_track", {
+      p_venue_slug: "pb-bar",
+      p_participant_key: "g1",
+      p_track: { title: "Tema Propuesto", artist: "Banda", durationSeconds: 200, youtubeVideoId: "propTop" },
+    });
+    const propItem = propRes.data as { itemId: string; trackId: string };
+
+    // Insert a high-vote queued track (6 votes) so vote_count=0 would fall behind it
+    const nightOpen = db
+      .prepare("SELECT id FROM night_sessions WHERE venue_id = ? AND status = 'open' LIMIT 1")
+      .get(venueId) as { id: string };
+    const votedTrackId = crypto.randomUUID();
+    db.prepare(
+      "INSERT INTO tracks (id, venue_id, source, title, artist, youtube_video_id, dedupe_key) VALUES (?, ?, 'youtube', 'Con Votos', 'Artista', 'voted1', 'yt:voted1')",
+    ).run(votedTrackId, venueId);
+    db.prepare(
+      "INSERT INTO queue_items (id, venue_id, night_session_id, track_id, status, vote_count) VALUES (?, ?, ?, ?, 'queued', 6)",
+    ).run(crypto.randomUUID(), venueId, nightOpen.id, votedTrackId);
+
+    // Enqueue top a brand-new DJ track + promote existing proposed track
+    executeLocalRpc(db, "send_playback_command", {
+      p_venue_slug: "pb-bar",
+      p_command: "enqueue_top",
+      p_payload: {
+        track: { title: "Tema Propuesto", artist: "Banda", youtubeVideoId: "propTop" },
+      },
+    });
+    executeLocalRpc(db, "send_playback_command", {
+      p_venue_slug: "pb-bar",
+      p_command: "enqueue_top",
+      p_payload: {
+        track: { title: "DJ Prioridad", artist: "DJ", youtubeVideoId: "djtop1" },
+      },
+    });
+
+    // Also start a playing track and verify enqueue_top on that same playing track leaves it playing
+    executeLocalRpc(db, "send_playback_command", {
+      p_venue_slug: "pb-bar",
+      p_command: "play_now",
+      p_payload: {
+        track: { title: "Sonando Ahora", artist: "DJ", youtubeVideoId: "nowplay1" },
+      },
+    });
+    executeLocalRpc(db, "send_playback_command", {
+      p_venue_slug: "pb-bar",
+      p_command: "enqueue_top",
+      p_payload: {
+        track: { title: "Sonando Ahora", artist: "DJ", youtubeVideoId: "nowplay1" },
+      },
+    });
+
+    const queueState = executeLocalRpc(db, "get_night_state", { p_venue_slug: "pb-bar" }).data as {
+      nowPlaying: { title: string } | null;
+      queue: Array<{ id: string; title: string; voteCount: number; status: string }>;
+    };
+    expect(queueState.nowPlaying?.title).toBe("Sonando Ahora");
+    expect(queueState.queue.map((q) => q.title)).toEqual([
+      "Tema Propuesto",
+      "DJ Prioridad",
+      "Con Votos",
+    ]);
+    // Marker 99999 is sanitized to 0 for UI display while still sorting ahead of 6 votes
+    expect(queueState.queue[0].id).toBe(propItem.itemId);
+    expect(queueState.queue[0].voteCount).toBe(0);
+    expect(queueState.queue[1].voteCount).toBe(0);
+    expect(queueState.queue[2].voteCount).toBe(6);
+
+    // player_state also sanitizes 99999 -> 0
+    const pState = executeLocalRpc(db, "player_state", { p_token: tvToken }).data as {
+      queue: Array<{ title: string; voteCount: number }>;
+    };
+    expect(pState.queue[0]).toMatchObject({ title: "Tema Propuesto", voteCount: 0 });
+    expect(pState.queue[2]).toMatchObject({ title: "Con Votos", voteCount: 6 });
+  });
+
+  it("provides full Party Mode parity in get_night_state, join_night initial credits, and cast_party_turbo_vote guards", () => {
+    const db = getLocalDb();
+    seedVenue(db, "party-house");
+    executeLocalRpc(db, "owner_open_night", { p_venue_slug: "party-house" });
+
+    // Configure hybrid_turbo party with 4 votes per guest and 180s turbo cooldown
+    executeLocalRpc(db, "update_party_settings", {
+      p_venue_slug: "party-house",
+      p_patch: {
+        venueType: "party",
+        partyMode: "hybrid_turbo",
+        votesPerGuest: 4,
+        minVotesToQueue: 4,
+        turboCooldownSeconds: 180,
+      },
+    });
+
+    // 1. join_night immediately grants votesPerGuest credits without requiring reset_party_guest_votes
+    const join1 = executeLocalRpc(db, "join_night", {
+      p_venue_slug: "party-house",
+      p_participant_key: "party-guest-1",
+    });
+    expect(join1.data).toMatchObject({ credits: 4, proposalsUsed: 0 });
+
+    const join2 = executeLocalRpc(db, "join_night", {
+      p_venue_slug: "party-house",
+      p_participant_key: "party-guest-2",
+    });
+    expect(join2.data).toMatchObject({ credits: 4, proposalsUsed: 0 });
+
+    // 2. get_night_state exposes both top-level partyConfig and settings.partyConfig
+    const nsRes = executeLocalRpc(db, "get_night_state", {
+      p_venue_slug: "party-house",
+      p_participant_key: "party-guest-1",
+    });
+    const parsed = nightStateSchema.parse(nsRes.data);
+    expect(parsed.partyConfig).toMatchObject({
+      venueType: "party",
+      partyMode: "hybrid_turbo",
+      votesPerGuest: 4,
+      minVotesToQueue: 4,
+      turboCooldownSeconds: 180,
+    });
+    expect(parsed.settings.partyConfig).toEqual(parsed.partyConfig);
+
+    // 3. New guest can immediately cast_vote using initialized party credits
+    const prop = executeLocalRpc(db, "propose_track", {
+      p_venue_slug: "party-house",
+      p_participant_key: "party-guest-1",
+      p_track: { title: "Fiesta Song", artist: "DJ", youtubeVideoId: "fiesta1" },
+    }).data as { itemId: string; status: string };
+    expect(prop.status).toBe("proposed");
+
+    const voteOk = executeLocalRpc(db, "cast_vote", {
+      p_queue_item_id: prop.itemId,
+      p_participant_key: "party-guest-2",
+    });
+    expect(voteOk.data).toMatchObject({ ok: true, voteCount: 2, balance: 3 });
+
+    // 4. cast_party_turbo_vote succeeds once, then enforces turbo_cooldown_seconds
+    const turbo1 = executeLocalRpc(db, "cast_party_turbo_vote", {
+      p_queue_item_id: prop.itemId,
+      p_participant_key: "party-guest-2",
+    });
+    expect(turbo1.data).toEqual({
+      itemId: prop.itemId,
+      voteCount: 5,
+      status: "queued",
+      promotedToQueue: true,
+    });
+
+    const turboCooldown = executeLocalRpc(db, "cast_party_turbo_vote", {
+      p_queue_item_id: prop.itemId,
+      p_participant_key: "party-guest-2",
+    });
+    expect(turboCooldown.data).toMatchObject({ ok: false, error: "turbo_cooldown_active" });
+    expect((turboCooldown.data as { remainingSeconds: number }).remainingSeconds).toBeGreaterThan(0);
+
+    // Rejects played/vetoed/skipped items
+    db.prepare("UPDATE queue_items SET status = 'played' WHERE id = ?").run(prop.itemId);
+    const turboPlayed = executeLocalRpc(db, "cast_party_turbo_vote", {
+      p_queue_item_id: prop.itemId,
+      p_participant_key: "party-guest-1",
+    });
+    expect(turboPlayed.data).toEqual({ ok: false, error: "item_closed" });
+
+    // Unlimited votesPerGuest = 0 initializes credits to 99999 on join_night
+    executeLocalRpc(db, "update_party_settings", {
+      p_venue_slug: "party-house",
+      p_patch: { votesPerGuest: 0 },
+    });
+    const joinUnlimited = executeLocalRpc(db, "join_night", {
+      p_venue_slug: "party-house",
+      p_participant_key: "party-guest-unlimited",
+    });
+    expect(joinUnlimited.data).toMatchObject({ credits: 99999 });
+
+    // Rejects cast_party_turbo_vote on closed night
+    const prop2 = executeLocalRpc(db, "propose_track", {
+      p_venue_slug: "party-house",
+      p_participant_key: "party-guest-unlimited",
+      p_track: { title: "Closing Song", artist: "DJ", youtubeVideoId: "fiesta2" },
+    }).data as { itemId: string };
+    executeLocalRpc(db, "owner_close_night", { p_venue_slug: "party-house" });
+    const turboClosed = executeLocalRpc(db, "cast_party_turbo_vote", {
+      p_queue_item_id: prop2.itemId,
+      p_participant_key: "party-guest-1",
+    });
+    expect(turboClosed.data).toEqual({ ok: false, error: "night_closed" });
   });
 });
