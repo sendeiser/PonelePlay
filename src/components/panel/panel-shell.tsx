@@ -2,17 +2,20 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { type PanelRole, type PanelNavItem, panelNavFor } from "@/lib/domain/permissions";
 import { type VenueType } from "@/lib/domain/party";
 import { fetchServerPartyConfig, getStoredPartyConfig } from "@/lib/api/party-control";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { FirstRunWizardModal } from "@/components/local/FirstRunWizardModal";
+import { LicenseBanner } from "@/components/local/LicenseBanner";
 import { LogoutButton } from "./logout-button";
 import { PanelPlaybackFooter } from "./panel-playback-footer";
 
 interface PanelShellProps {
   slug: string;
   role: PanelRole;
+  isLocal?: boolean;
   children: React.ReactNode;
 }
 
@@ -40,10 +43,43 @@ export function getVisiblePanelNavItems(
   return all;
 }
 
-export function PanelShell({ slug, role, children }: PanelShellProps) {
+export function PanelShell({ slug, role, isLocal, children }: PanelShellProps) {
   const pathname = usePathname();
+  const router = useRouter();
   const [venueType, setVenueType] = useState<VenueType>("bar");
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const [showFirstRunWizard, setShowFirstRunWizard] = useState(false);
+
+  const effectiveIsLocal =
+    isLocal !== undefined
+      ? isLocal
+      : typeof process !== "undefined" &&
+        process.env?.NEXT_PUBLIC_PONELEPLAY_RUNTIME === "local";
+
+  useEffect(() => {
+    if (!effectiveIsLocal) return;
+
+    let active = true;
+    fetch("/api/local/runtime-info", { cache: "no-store" })
+      .then(async (res) => {
+        if (!active || !res.ok) return;
+        const data = (await res.json()) as {
+          ok?: boolean;
+          runtime?: string;
+          setupCompleted?: boolean;
+        };
+        if (active && data?.ok && data.runtime === "local" && data.setupCompleted === false) {
+          setShowFirstRunWizard(true);
+        }
+      })
+      .catch(() => {
+        // Non-blocking fallback
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [effectiveIsLocal]);
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -190,7 +226,7 @@ export function PanelShell({ slug, role, children }: PanelShellProps) {
           </Link>
 
           <div className="md:hidden flex items-center">
-            <LogoutButton isCollapsed />
+            <LogoutButton isCollapsed isLocal={effectiveIsLocal} />
           </div>
         </div>
       </header>
@@ -318,18 +354,30 @@ export function PanelShell({ slug, role, children }: PanelShellProps) {
               )}
             </div>
 
-            <LogoutButton isCollapsed={isSidebarCollapsed} />
+            <LogoutButton isCollapsed={isSidebarCollapsed} isLocal={effectiveIsLocal} />
           </div>
         </aside>
 
         {/* Main Content Area */}
         <main className="flex-1 p-3.5 sm:p-6 lg:p-7 md:overflow-y-auto bg-th-canvas pb-56 md:pb-48">
           <div className="max-w-7xl mx-auto">
+            {effectiveIsLocal && <LicenseBanner role={role} />}
             {children}
             <div className="h-32 md:h-40 w-full shrink-0 pointer-events-none" aria-hidden="true" />
           </div>
         </main>
       </div>
+
+      {effectiveIsLocal && showFirstRunWizard && (
+        <FirstRunWizardModal
+          isOpen={true}
+          onComplete={(createdSlug) => {
+            setShowFirstRunWizard(false);
+            router.push(`/panel/${createdSlug}`);
+            router.refresh();
+          }}
+        />
+      )}
 
       {/* Sticky Bottom Remote Playback Footer */}
       <PanelPlaybackFooter slug={slug} isSidebarCollapsed={isSidebarCollapsed} />

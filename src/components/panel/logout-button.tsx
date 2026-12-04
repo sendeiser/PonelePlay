@@ -6,9 +6,10 @@ import { signOutOwner } from "@/lib/api/auth";
 
 interface LogoutButtonProps {
   isCollapsed?: boolean;
+  isLocal?: boolean;
 }
 
-export function LogoutButton({ isCollapsed }: LogoutButtonProps) {
+export function LogoutButton({ isCollapsed, isLocal = false }: LogoutButtonProps) {
   const router = useRouter();
   const [loading, setLoading] = useState(false);
 
@@ -16,7 +17,7 @@ export function LogoutButton({ isCollapsed }: LogoutButtonProps) {
     setLoading(true);
     try {
       await signOutOwner();
-      router.push("/login");
+      router.push(isLocal ? "/panel/login" : "/login");
       router.refresh();
     } catch {
       setLoading(false);
