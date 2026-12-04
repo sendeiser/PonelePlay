@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FirstRunWizardModal } from "@/components/local/FirstRunWizardModal";
 import { LicenseBanner } from "@/components/local/LicenseBanner";
+import { LogoutButton } from "@/components/panel/logout-button";
 import { PanelShell } from "@/components/panel/panel-shell";
 import PanelLoginPage from "@/app/panel/login/page";
 
@@ -9,6 +10,11 @@ const pushMock = vi.fn();
 const replaceMock = vi.fn();
 const refreshMock = vi.fn();
 const prefetchMock = vi.fn();
+const signOutOwnerMock = vi.fn().mockResolvedValue(undefined);
+
+vi.mock("@/lib/api/auth", () => ({
+  signOutOwner: (...args: unknown[]) => signOutOwnerMock(...args),
+}));
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({
@@ -61,6 +67,8 @@ describe("Task 8 UI: FirstRunWizardModal, LicenseBanner, /panel/login & PanelShe
     replaceMock.mockReset();
     refreshMock.mockReset();
     prefetchMock.mockReset();
+    signOutOwnerMock.mockReset();
+    signOutOwnerMock.mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -412,5 +420,47 @@ describe("Task 8 UI: FirstRunWizardModal, LicenseBanner, /panel/login & PanelShe
       expect(screen.getByText(/Tu prueba gratuita de 7 días expiró/i)).toBeInTheDocument();
       expect(screen.getByLabelText(/Nombre del local/i)).toBeInTheDocument();
     });
+  });
+
+  it("LogoutButton clears /api/local/auth session cookie and skips signOutOwner when isLocal=true, and uses signOutOwner when isLocal=false", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ ok: true }),
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    // 1) Local mode: clears local session via /api/local/auth and redirects to /panel/login
+    render(<LogoutButton isLocal={true} />);
+    fireEvent.click(screen.getByRole("button", { name: /Cerrar sesión/i }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/local/auth",
+        expect.objectContaining({
+          method: "POST",
+          credentials: "same-origin",
+          body: JSON.stringify({ action: "signout" }),
+        }),
+      );
+      expect(pushMock).toHaveBeenCalledWith("/panel/login");
+      expect(refreshMock).toHaveBeenCalled();
+    });
+    expect(signOutOwnerMock).not.toHaveBeenCalled();
+
+    // 2) Cloud mode: calls signOutOwner() and redirects to /login without hitting /api/local/auth
+    cleanup();
+    fetchMock.mockClear();
+    pushMock.mockReset();
+    refreshMock.mockReset();
+
+    render(<LogoutButton isLocal={false} />);
+    fireEvent.click(screen.getByRole("button", { name: /Cerrar sesión/i }));
+
+    await waitFor(() => {
+      expect(signOutOwnerMock).toHaveBeenCalledTimes(1);
+      expect(pushMock).toHaveBeenCalledWith("/login");
+      expect(refreshMock).toHaveBeenCalled();
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

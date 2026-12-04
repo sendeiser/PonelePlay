@@ -16,8 +16,21 @@ export function LogoutButton({ isCollapsed, isLocal = false }: LogoutButtonProps
   const handleSignOut = async () => {
     setLoading(true);
     try {
-      await signOutOwner();
-      router.push(isLocal ? "/panel/login" : "/login");
+      if (isLocal) {
+        const res = await fetch("/api/local/auth", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "signout" }),
+        });
+        if (!res.ok) {
+          throw new Error("No se pudo cerrar la sesión local.");
+        }
+        router.push("/panel/login");
+      } else {
+        await signOutOwner();
+        router.push("/login");
+      }
       router.refresh();
     } catch {
       setLoading(false);
