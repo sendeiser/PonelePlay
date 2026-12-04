@@ -409,5 +409,135 @@ describe("local network lan-info & unified local server", () => {
       const reacquired = await findAvailablePort(basePort, basePort, "127.0.0.1");
       expect(reacquired).toBe(basePort);
     });
+
+    it("removes previous clientId from SyncRoomEngine when room:join changes clientId", async () => {
+      const basePort = await findFreeTestBasePort(4200);
+      activeHandle = await startLocalServer({
+        port: basePort,
+        endPort: basePort + 10,
+        dataDir: tempDir,
+        enableNext: false,
+        enableMdns: false,
+      });
+
+      const ws = new WebSocket(
+        `ws://127.0.0.1:${basePort}/ws/swap-room?role=master&clientId=old-master-id`,
+      );
+      const messages: Array<{
+        type: string;
+        snapshot?: {
+          connectedClients: { masterCount: number; tvCount: number; clientCount: number; bridgeCount: number };
+          peers?: Array<{ clientId: string; role: string }>;
+        };
+      }> = [];
+
+      await new Promise<void>((resolve, reject) => {
+        ws.once("open", () => resolve());
+        ws.once("error", reject);
+      });
+      ws.on("message", (raw) => {
+        const text = raw.toString("utf8");
+        if (text !== "pong") messages.push(JSON.parse(text));
+      });
+
+      ws.send(
+        JSON.stringify({
+          type: "room:join",
+          slug: "swap-room",
+          role: "master",
+          clientId: "new-master-id",
+        }),
+      );
+
+      await new Promise<void>((resolve, reject) => {
+        const deadline = Date.now() + 2000;
+        const tick = () => {
+          const joinedSnap = messages.find(
+            (m) =>
+              m.type === "room:snapshot" &&
+              m.snapshot?.peers?.some((p) => p.clientId === "new-master-id"),
+          );
+          if (joinedSnap) {
+            resolve();
+            return;
+          }
+          if (Date.now() > deadline) {
+            reject(new Error(`Timed out waiting for swapped snapshot: ${JSON.stringify(messages)}`));
+            return;
+          }
+          setTimeout(tick, 20);
+        };
+        tick();
+      });
+
+      const latestSnap = [...messages]
+        .reverse()
+        .find((m) => m.type === "room:snapshot")?.snapshot;
+      expect(latestSnap?.connectedClients.masterCount).toBe(1);
+      expect(latestSnap?.peers?.map((p) => p.clientId)).toEqual(["new-master-id"]);
+
+      const closed = new Promise<void>((resolve) => ws.once("close", () => resolve()));
+      ws.close();
+      await closed;
+
+      // Verify /health shows 0 masters remaining after close (no leaked old-master-id)
+      await new Promise((r) => setTimeout(r, 30));
+      const healthRes = await fetch(`http://127.0.0.1:${basePort}/health`);
+      const healthJson = (await healthRes.json()) as {
+        rooms: Array<{ slug: string; presence: { masterCount: number } }>;
+      };
+      const roomSummary = healthJson.rooms.find((r) => r.slug === "swap-room");
+      expect(roomSummary?.presence.masterCount).toBe(0);
+    });
+
+    it("handles malformed percent-encoding and invalid Host headers on HTTP and WS upgrade without crashing", async () => {
+      const basePort = await findFreeTestBasePort(4250);
+      activeHandle = await startLocalServer({
+        port: basePort,
+        endPort: basePort + 10,
+        dataDir: tempDir,
+        enableNext: false,
+        enableMdns: false,
+      });
+
+      const sendRawTcp = (rawRequest: string): Promise<string> =>
+        new Promise((resolve, reject) => {
+          const client = net.createConnection({ port: basePort, host: "127.0.0.1" }, () => {
+            client.write(rawRequest);
+          });
+          let data = "";
+          client.on("data", (chunk) => {
+            data += chunk.toString("utf8");
+          });
+          client.on("end", () => resolve(data));
+          client.on("close", () => resolve(data));
+          client.on("error", (err) => {
+            if (data) resolve(data);
+            else reject(err);
+          });
+        });
+
+      // 1. Malformed Host header on HTTP request -> 400 Bad Request, server stays alive
+      const badHttpResp = await sendRawTcp(
+        "GET /health HTTP/1.1\r\nHost: invalid host name\r\nConnection: close\r\n\r\n",
+      );
+      expect(badHttpResp).toMatch(/^HTTP\/1\.1 400 /);
+
+      // 2. Malformed percent-encoding on WS upgrade -> 400 Bad Request, server stays alive
+      const badUpgradePctResp = await sendRawTcp(
+        "GET /ws/%E0%A4%A HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+      );
+      expect(badUpgradePctResp).toMatch(/^HTTP\/1\.1 400 /);
+
+      // 3. Malformed Host header on WS upgrade -> 400 Bad Request, server stays alive
+      const badUpgradeHostResp = await sendRawTcp(
+        "GET /ws/bar-uno HTTP/1.1\r\nHost: [invalid\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+      );
+      expect(badUpgradeHostResp).toMatch(/^HTTP\/1\.1 400 /);
+
+      // Server remains healthy and responsive
+      const healthRes = await fetch(`http://127.0.0.1:${basePort}/health`);
+      expect(healthRes.status).toBe(200);
+    });
   });
 });

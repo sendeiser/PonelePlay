@@ -252,18 +252,79 @@ function normalizeRole(raw: string | null): SyncRole {
   return "client";
 }
 
-function extractRoomSlugFromUpgradeUrl(url: URL): string | null {
+function parseIncomingRequestUrl(req: http.IncomingMessage): URL | null {
+  try {
+    const rawHost = typeof req.headers.host === "string" ? req.headers.host.trim() : "";
+    const safeHost = rawHost || "localhost";
+    return new URL(req.url || "/", `http://${safeHost}`);
+  } catch {
+    return null;
+  }
+}
+
+function rejectUpgradeSocket(
+  socket: net.Socket | import("node:stream").Duplex,
+  statusLine = "HTTP/1.1 400 Bad Request",
+): void {
+  socket.on("error", () => {
+    // Ignore socket errors while rejecting malformed upgrade
+  });
+  const timer = setTimeout(() => {
+    if (!socket.destroyed) {
+      socket.destroy();
+    }
+  }, 100);
+  timer.unref();
+  try {
+    if (socket.writable) {
+      socket.end(`${statusLine}\r\nConnection: close\r\n\r\n`, () => {
+        clearTimeout(timer);
+        if (!socket.destroyed) {
+          socket.destroy();
+        }
+      });
+      return;
+    }
+  } catch {
+    // Fall through to destroy
+  }
+  clearTimeout(timer);
+  if (!socket.destroyed) {
+    socket.destroy();
+  }
+}
+
+function extractRoomSlugFromUpgradeUrl(url: URL): {
+  isWsRoute: boolean;
+  slug: string | null;
+  malformed: boolean;
+} {
   const parts = url.pathname.split("/").filter(Boolean);
-  if (parts[0] !== "ws") return null;
+  if (parts[0] !== "ws") {
+    return { isWsRoute: false, slug: null, malformed: false };
+  }
 
   const querySlug = url.searchParams.get("slug")?.trim();
   if (parts[1] === "sync") {
-    return querySlug || "sync";
+    return { isWsRoute: true, slug: querySlug || "sync", malformed: false };
   }
   if (parts[1]) {
-    return decodeURIComponent(parts[1]).trim() || null;
+    try {
+      const decoded = decodeURIComponent(parts[1]).trim();
+      return {
+        isWsRoute: true,
+        slug: decoded || null,
+        malformed: !decoded,
+      };
+    } catch {
+      return { isWsRoute: true, slug: null, malformed: true };
+    }
   }
-  return querySlug || null;
+  return {
+    isWsRoute: true,
+    slug: querySlug || null,
+    malformed: !querySlug,
+  };
 }
 
 function sendToSocket(ws: WebSocket, msg: SyncOutboundMessage): void {
@@ -378,8 +439,25 @@ function createRoomCoordinator(options: {
     }
 
     if (msg.type === "room:join") {
+      const prevClientId = meta.clientId;
+      const nextClientId =
+        typeof msg.clientId === "string" && msg.clientId.trim()
+          ? msg.clientId.trim()
+          : prevClientId;
+
+      if (nextClientId !== prevClientId) {
+        const removalOutbound = room.engine.removeClient(prevClientId, nowMs);
+        if (removalOutbound.some((m) => m.type === "sync:go") && room.barrierTimer) {
+          clearTimeout(room.barrierTimer);
+          room.barrierTimer = null;
+        }
+        if (removalOutbound.length > 0) {
+          broadcastRoom(room, removalOutbound, ws);
+        }
+      }
+
       meta.role = msg.role || meta.role;
-      meta.clientId = msg.clientId || meta.clientId;
+      meta.clientId = nextClientId;
       meta.deviceId = msg.deviceId ?? meta.deviceId;
       const presence = room.engine.upsertClient({
         ...meta,
@@ -797,7 +875,13 @@ export async function startLocalServer(
   });
 
   const httpServer = http.createServer((req, res) => {
-    const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+    const url = parseIncomingRequestUrl(req);
+    if (!url) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: "bad_request" }));
+      return;
+    }
+
     if (url.pathname === "/health") {
       res.writeHead(200, {
         "Content-Type": "application/json",
@@ -841,9 +925,19 @@ export async function startLocalServer(
 
   const wss = new WebSocketServer({ noServer: true });
   httpServer.on("upgrade", (req, socket, head) => {
-    const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
-    const slug = extractRoomSlugFromUpgradeUrl(url);
-    if (slug) {
+    const url = parseIncomingRequestUrl(req);
+    if (!url) {
+      rejectUpgradeSocket(socket);
+      return;
+    }
+
+    const wsTarget = extractRoomSlugFromUpgradeUrl(url);
+    if (wsTarget.isWsRoute) {
+      if (wsTarget.malformed || !wsTarget.slug) {
+        rejectUpgradeSocket(socket);
+        return;
+      }
+      const slug = wsTarget.slug;
       wss.handleUpgrade(req, socket, head, (ws) => {
         roomCoordinator.handleWsConnection(ws, slug, url);
       });
