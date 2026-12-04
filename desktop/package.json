@@ -1,0 +1,54 @@
+{
+  "name": "poneleplay-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "PonelePlay Local Desktop Shell (Electron + Low-RAM Tray + Standalone Local Server)",
+  "main": "main.js",
+  "scripts": {
+    "prepare:standalone": "node scripts/prepare-standalone.mjs",
+    "start": "electron .",
+    "pack:win": "node scripts/prepare-standalone.mjs && electron-builder --win --dir",
+    "dist:win": "node scripts/prepare-standalone.mjs && electron-builder --win nsis"
+  },
+  "devDependencies": {
+    "electron": "^35.1.5",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.poneleplay.desktop",
+    "productName": "PonelePlay",
+    "asar": true,
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "lib/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/app-server",
+        "to": "app-server",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "artifactName": "${productName}-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "include": "installer.nsh"
+    }
+  }
+}

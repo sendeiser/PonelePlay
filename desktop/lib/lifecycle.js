@@ -1,0 +1,264 @@
+/* eslint-disable @typescript-eslint/no-require-imports */
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+
+const DEFAULT_PORTS = Array.from({ length: 11 }, (_, idx) => 3000 + idx);
+
+/**
+ * Builds the environment variables passed to `server/local-server.mjs` when
+ * spawned from Electron via `ELECTRON_RUN_AS_NODE=1`.
+ */
+function buildLocalServerEnv(baseEnv = process.env, dataDir, options = {}) {
+  if (!dataDir || typeof dataDir !== "string") {
+    throw new Error("dataDir is required to build local server environment");
+  }
+
+  const env = {
+    ...baseEnv,
+    ELECTRON_RUN_AS_NODE: "1",
+    PONELEPLAY_RUNTIME: "local",
+    NEXT_PUBLIC_PONELEPLAY_RUNTIME: "local",
+    PONELEPLAY_DATA_DIR: dataDir,
+    NODE_ENV: options.nodeEnv || "production",
+  };
+
+  if (options.standaloneDir) {
+    env.PONELEPLAY_STANDALONE_DIR = options.standaloneDir;
+  }
+
+  if (options.port !== undefined && options.port !== null) {
+    env.PORT = String(options.port);
+  }
+
+  return env;
+}
+
+/**
+ * Resolves the root directory containing `server/local-server.mjs` and the
+ * prepared Next.js standalone bundle (when packaged or prepared locally).
+ */
+function resolveAppServerRoot(options = {}) {
+  const desktopDir = options.desktopDir || path.resolve(__dirname, "..");
+  const resourcesPath = options.resourcesPath || process.resourcesPath;
+  const isPackaged = Boolean(options.isPackaged);
+
+  if (isPackaged && resourcesPath) {
+    const packagedServerDir = path.join(resourcesPath, "app-server");
+    if (fs.existsSync(path.join(packagedServerDir, "server", "local-server.mjs"))) {
+      return packagedServerDir;
+    }
+  }
+
+  const localPreparedDir = path.join(desktopDir, "resources", "app-server");
+  if (fs.existsSync(path.join(localPreparedDir, "server", "local-server.mjs"))) {
+    return localPreparedDir;
+  }
+
+  return path.resolve(desktopDir, "..");
+}
+
+/**
+ * Builds the `child_process.spawn` specification for the local server child.
+ */
+function buildLocalServerSpawnSpec({
+  execPath = process.execPath,
+  serverRoot,
+  dataDir,
+  baseEnv = process.env,
+  port,
+  nodeEnv,
+}) {
+  const entryScript = path.join(serverRoot, "server", "local-server.mjs");
+  const args = [entryScript, `--data-dir=${dataDir}`];
+  if (port !== undefined && port !== null) {
+    args.push(`--port=${port}`);
+  }
+
+  const hasStandaloneFiles =
+    fs.existsSync(path.join(serverRoot, "server.js")) ||
+    fs.existsSync(path.join(serverRoot, ".next", "required-server-files.json"));
+
+  return {
+    command: execPath,
+    args,
+    cwd: serverRoot,
+    env: buildLocalServerEnv(baseEnv, dataDir, {
+      standaloneDir: hasStandaloneFiles ? serverRoot : undefined,
+      port,
+      nodeEnv,
+    }),
+  };
+}
+
+/**
+ * Extracts the listening port from `[PonelePlay Local] Ready on ... (port N)`.
+ */
+function parsePortFromServerLog(line) {
+  if (typeof line !== "string") return null;
+  const match = /\(port\s+(\d{1,5})\)/i.exec(line);
+  if (!match) return null;
+  const port = Number(match[1]);
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null;
+}
+
+/**
+ * Probes `http://127.0.0.1:<port>/api/local/runtime-info` and returns the
+ * parsed payload when the local server is ready.
+ */
+async function probeRuntimeInfo(port, host = "127.0.0.1", fetchImpl = globalThis.fetch) {
+  if (typeof fetchImpl !== "function") {
+    throw new Error("fetch implementation is required to probe runtime-info");
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 800);
+  if (typeof timer.unref === "function") {
+    timer.unref();
+  }
+
+  try {
+    const res = await fetchImpl(`http://${host}:${port}/api/local/runtime-info`, {
+      headers: { Accept: "application/json" },
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    if (!res || !res.ok) return null;
+    const data = await res.json();
+    if (data && data.ok === true && data.runtime === "local") {
+      return data;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Polls `/api/local/runtime-info` on the discovered port (or default `3000..3010`)
+ * until the local server responds as ready or the timeout expires.
+ */
+async function waitForLocalServerReady(options = {}) {
+  const host = options.host || "127.0.0.1";
+  const ports = Array.isArray(options.ports) && options.ports.length > 0
+    ? options.ports
+    : DEFAULT_PORTS;
+  const timeoutMs = options.timeoutMs ?? 20000;
+  const intervalMs = options.intervalMs ?? 200;
+  const fetchImpl = options.fetchImpl || globalThis.fetch;
+  const getDiscoveredPort = options.getDiscoveredPort;
+  const deadline = Date.now() + timeoutMs;
+
+  while (Date.now() <= deadline) {
+    const discovered = typeof getDiscoveredPort === "function" ? getDiscoveredPort() : null;
+    const candidates = discovered
+      ? [discovered, ...ports.filter((p) => p !== discovered)]
+      : ports;
+
+    for (const port of candidates) {
+      const info = await probeRuntimeInfo(port, host, fetchImpl);
+      if (info) {
+        const activePort = Number(info.port) || port;
+        return {
+          port: activePort,
+          url: `http://${host}:${activePort}`,
+          info,
+        };
+      }
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+
+  throw new Error(`Timed out waiting for PonelePlay local server after ${timeoutMs}ms`);
+}
+
+/**
+ * Gracefully terminates the child server with SIGTERM and falls back to SIGKILL
+ * if the child has not exited within `graceMs`.
+ */
+async function terminateChildProcess(child, options = {}) {
+  if (!child || child.killed || child.exitCode !== null) {
+    return;
+  }
+
+  const graceMs = options.graceMs ?? 2500;
+
+  await new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(killTimer);
+      child.removeListener("exit", onExit);
+      resolve();
+    };
+
+    const onExit = () => finish();
+    child.once("exit", onExit);
+
+    const killTimer = setTimeout(() => {
+      try {
+        if (!child.killed && child.exitCode === null) {
+          child.kill("SIGKILL");
+        }
+      } catch {
+        // Ignore kill errors on already-exited processes
+      }
+      finish();
+    }, graceMs);
+
+    if (typeof killTimer.unref === "function") {
+      killTimer.unref();
+    }
+
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      finish();
+    }
+  });
+}
+
+/**
+ * Builds the Electron Tray context menu template with Spanish UX labels for
+ * opening the UI, entering low-RAM tray mode, and quitting cleanly.
+ */
+function createTrayMenuTemplate({ onOpen, onMinimizeToTray, onQuit }) {
+  return [
+    {
+      label: "Abrir PonelePlay",
+      click: () => {
+        if (typeof onOpen === "function") onOpen();
+      },
+    },
+    {
+      label: "Modo Bandeja (Ocultar UI — máx. ahorro RAM)",
+      click: () => {
+        if (typeof onMinimizeToTray === "function") onMinimizeToTray();
+      },
+    },
+    { type: "separator" },
+    {
+      label: "Salir por completo",
+      click: () => {
+        if (typeof onQuit === "function") onQuit();
+      },
+    },
+  ];
+}
+
+module.exports = {
+  DEFAULT_PORTS,
+  buildLocalServerEnv,
+  resolveAppServerRoot,
+  buildLocalServerSpawnSpec,
+  parsePortFromServerLog,
+  probeRuntimeInfo,
+  waitForLocalServerReady,
+  terminateChildProcess,
+  createTrayMenuTemplate,
+};

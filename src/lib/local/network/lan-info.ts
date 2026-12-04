@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
+import { createRequire } from "node:module";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -207,12 +208,77 @@ function resolveProjectRoot(explicitDir?: string): string {
   if (explicitDir) {
     return path.resolve(explicitDir);
   }
+  const standaloneEnv = process.env.PONELEPLAY_STANDALONE_DIR?.trim();
+  if (standaloneEnv) {
+    return path.resolve(standaloneEnv);
+  }
   const moduleDir = path.dirname(fileURLToPath(import.meta.url));
   const candidate = path.resolve(moduleDir, "../../../..");
   if (fs.existsSync(path.join(candidate, "package.json"))) {
     return candidate;
   }
   return process.cwd();
+}
+
+function isStandaloneDirectory(dir: string): boolean {
+  return (
+    fs.existsSync(path.join(dir, ".next", "required-server-files.json")) &&
+    (fs.existsSync(path.join(dir, "server.js")) ||
+      fs.existsSync(path.join(dir, "node_modules", "next")))
+  );
+}
+
+/**
+ * Resolves the packaged Next.js standalone root when running in production desktop/server mode.
+ * Returns `null` in development mode or when no standalone build artifact is present.
+ */
+export function resolveStandaloneAppDir(projectRoot: string, dev: boolean): string | null {
+  if (dev) {
+    return null;
+  }
+
+  const explicit = process.env.PONELEPLAY_STANDALONE_DIR?.trim();
+  if (explicit) {
+    const resolved = path.resolve(explicit);
+    if (
+      isStandaloneDirectory(resolved) ||
+      fs.existsSync(path.join(resolved, "server.js"))
+    ) {
+      return resolved;
+    }
+  }
+
+  if (
+    fs.existsSync(path.join(projectRoot, "server.js")) &&
+    fs.existsSync(path.join(projectRoot, ".next", "required-server-files.json"))
+  ) {
+    return projectRoot;
+  }
+
+  const nestedStandalone = path.join(projectRoot, ".next", "standalone");
+  if (
+    isStandaloneDirectory(nestedStandalone) ||
+    fs.existsSync(path.join(nestedStandalone, "server.js"))
+  ) {
+    return nestedStandalone;
+  }
+
+  return null;
+}
+
+function readStandaloneConfig(standaloneDir: string): Record<string, unknown> | undefined {
+  const requiredFilesPath = path.join(standaloneDir, ".next", "required-server-files.json");
+  if (!fs.existsSync(requiredFilesPath)) {
+    return undefined;
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(requiredFilesPath, "utf8")) as {
+      config?: Record<string, unknown>;
+    };
+    return parsed.config;
+  } catch {
+    return undefined;
+  }
 }
 
 function readPackageVersion(projectRoot: string): string {
@@ -704,13 +770,32 @@ async function prepareNextApp(options: {
   ) => Promise<void>;
   close: () => Promise<void>;
 }> {
-  const nextMod = (await import("next")) as {
+  const standaloneDir = resolveStandaloneAppDir(options.projectRoot, options.dev);
+  const nextDir = standaloneDir ?? options.projectRoot;
+  const standaloneConfig = standaloneDir ? readStandaloneConfig(standaloneDir) : undefined;
+
+  if (standaloneConfig && !process.env.__NEXT_PRIVATE_STANDALONE_CONFIG) {
+    process.env.__NEXT_PRIVATE_STANDALONE_CONFIG = JSON.stringify(standaloneConfig);
+  }
+
+  let loadedNextMod: unknown;
+  if (standaloneDir && fs.existsSync(path.join(standaloneDir, "node_modules", "next"))) {
+    const reqFromStandalone = createRequire(path.join(standaloneDir, "package.json"));
+    loadedNextMod = reqFromStandalone("next");
+  } else {
+    loadedNextMod = await import("next");
+  }
+
+  const nextMod = loadedNextMod as {
     default?: unknown;
   };
-  const maybeDefault = nextMod.default as
-    | ((opts: Record<string, unknown>) => unknown)
-    | { default?: (opts: Record<string, unknown>) => unknown }
-    | undefined;
+  const maybeDefault =
+    typeof loadedNextMod === "function"
+      ? (loadedNextMod as (opts: Record<string, unknown>) => unknown)
+      : (nextMod.default as
+          | ((opts: Record<string, unknown>) => unknown)
+          | { default?: (opts: Record<string, unknown>) => unknown }
+          | undefined);
   const createNextServer =
     typeof maybeDefault === "function" ? maybeDefault : maybeDefault?.default;
 
@@ -720,11 +805,12 @@ async function prepareNextApp(options: {
 
   const app = createNextServer({
     dev: options.dev,
-    dir: options.projectRoot,
+    dir: nextDir,
     hostname: options.host,
     port: options.port,
     customServer: true,
     httpServer: options.httpServer,
+    ...(standaloneConfig ? { conf: standaloneConfig } : {}),
   }) as {
     prepare: () => Promise<void>;
     getRequestHandler: () => (

@@ -1,0 +1,425 @@
+// @vitest-environment node
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const WORKSPACE_ROOT = path.resolve(__dirname, "../../../..");
+const require = createRequire(import.meta.url);
+
+describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", () => {
+  const savedStandaloneEnv = process.env.NEXT_OUTPUT_STANDALONE;
+  const savedPoneleStandaloneDir = process.env.PONELEPLAY_STANDALONE_DIR;
+  const tempDirs: string[] = [];
+
+  function makeTempDir(prefix: string): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    tempDirs.push(dir);
+    return dir;
+  }
+
+  beforeEach(() => {
+    vi.resetModules();
+  });
+
+  afterEach(() => {
+    if (savedStandaloneEnv === undefined) {
+      delete process.env.NEXT_OUTPUT_STANDALONE;
+    } else {
+      process.env.NEXT_OUTPUT_STANDALONE = savedStandaloneEnv;
+    }
+    if (savedPoneleStandaloneDir === undefined) {
+      delete process.env.PONELEPLAY_STANDALONE_DIR;
+    } else {
+      process.env.PONELEPLAY_STANDALONE_DIR = savedPoneleStandaloneDir;
+    }
+
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop()!;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  describe("next.config.ts conditional standalone output", () => {
+    it("exports output: undefined when NEXT_OUTPUT_STANDALONE is not true (cloud/Vercel mode)", async () => {
+      delete process.env.NEXT_OUTPUT_STANDALONE;
+      const mod = await import(
+        `${pathToFileURL(path.join(WORKSPACE_ROOT, "next.config.ts")).href}?t=${Date.now()}-cloud`
+      );
+      expect(mod.default.output).toBeUndefined();
+      expect(mod.default.poweredByHeader).toBe(false);
+      expect(typeof mod.default.headers).toBe("function");
+    });
+
+    it("exports output: 'standalone' when NEXT_OUTPUT_STANDALONE=true", async () => {
+      process.env.NEXT_OUTPUT_STANDALONE = "true";
+      const mod = await import(
+        `${pathToFileURL(path.join(WORKSPACE_ROOT, "next.config.ts")).href}?t=${Date.now()}-standalone`
+      );
+      expect(mod.default.output).toBe("standalone");
+    });
+  });
+
+  describe("desktop/package.json and root package.json isolation", () => {
+    it("keeps electron/electron-builder out of root package.json", () => {
+      const rootPkg = JSON.parse(
+        fs.readFileSync(path.join(WORKSPACE_ROOT, "package.json"), "utf8"),
+      );
+      expect(rootPkg.dependencies?.electron).toBeUndefined();
+      expect(rootPkg.devDependencies?.electron).toBeUndefined();
+      expect(rootPkg.dependencies?.["electron-builder"]).toBeUndefined();
+      expect(rootPkg.devDependencies?.["electron-builder"]).toBeUndefined();
+    });
+
+    it("configures desktop/package.json with electron, NSIS, asar, extraResources, and scripts", () => {
+      const desktopPkgPath = path.join(WORKSPACE_ROOT, "desktop", "package.json");
+      expect(fs.existsSync(desktopPkgPath)).toBe(true);
+
+      const pkg = JSON.parse(fs.readFileSync(desktopPkgPath, "utf8"));
+      expect(pkg.main).toBe("main.js");
+      expect(pkg.scripts?.["pack:win"]).toBeTruthy();
+      expect(pkg.scripts?.["dist:win"]).toBeTruthy();
+      expect(pkg.devDependencies?.electron).toBeTruthy();
+      expect(pkg.devDependencies?.["electron-builder"]).toBeTruthy();
+
+      expect(pkg.build?.asar).toBe(true);
+      expect(pkg.build?.win?.target).toContain("nsis");
+      expect(pkg.build?.nsis?.oneClick).toBe(false);
+      expect(pkg.build?.nsis?.allowToChangeInstallationDirectory).toBe(true);
+      expect(pkg.build?.nsis?.include).toBe("installer.nsh");
+
+      const extraResources = pkg.build?.extraResources;
+      expect(Array.isArray(extraResources)).toBe(true);
+      const appServerRes = extraResources.find(
+        (entry: { from?: string; to?: string }) =>
+          entry.from === "resources/app-server" && entry.to === "app-server",
+      );
+      expect(appServerRes).toBeDefined();
+    });
+  });
+
+  describe("desktop/installer.nsh and desktop/preload.js", () => {
+    it("configures Windows Firewall rules on install and uninstall in desktop/installer.nsh", () => {
+      const nshPath = path.join(WORKSPACE_ROOT, "desktop", "installer.nsh");
+      expect(fs.existsSync(nshPath)).toBe(true);
+      const content = fs.readFileSync(nshPath, "utf8");
+
+      expect(content).toContain("!macro customInstall");
+      expect(content).toContain("netsh advfirewall firewall add rule");
+      expect(content).toContain("PonelePlay.exe");
+      expect(content).toMatch(/profile=[^\r\n]*private,public/i);
+
+      expect(content).toContain("!macro customUnInstall");
+      expect(content).toContain("netsh advfirewall firewall delete rule");
+    });
+
+    it("provides a sandbox-safe desktop/preload.js using contextBridge", () => {
+      const preloadPath = path.join(WORKSPACE_ROOT, "desktop", "preload.js");
+      expect(fs.existsSync(preloadPath)).toBe(true);
+      const content = fs.readFileSync(preloadPath, "utf8");
+      expect(content).toContain("contextBridge.exposeInMainWorld");
+      expect(content).not.toContain("nodeIntegration");
+    });
+  });
+
+  describe("desktop/main.js pure lifecycle & tray helpers", () => {
+    it("contains single-instance lock, tray menu items, and window.destroy() for low RAM", () => {
+      const mainPath = path.join(WORKSPACE_ROOT, "desktop", "main.js");
+      const lifecyclePath = path.join(WORKSPACE_ROOT, "desktop", "lib", "lifecycle.js");
+      expect(fs.existsSync(mainPath)).toBe(true);
+      expect(fs.existsSync(lifecyclePath)).toBe(true);
+      const source = fs.readFileSync(mainPath, "utf8");
+      const combinedSource = `${source}\n${fs.readFileSync(lifecyclePath, "utf8")}`;
+
+      expect(source).toContain("requestSingleInstanceLock");
+      expect(source).toContain("second-instance");
+      expect(source).toContain("mainWindow.destroy()");
+      expect(combinedSource).toContain("Modo Bandeja (Ocultar UI — máx. ahorro RAM)");
+      expect(combinedSource).toContain("Abrir PonelePlay");
+      expect(combinedSource).toContain("Salir por completo");
+    });
+
+    it("can be required in Node without Electron and builds deterministic server spawn env/args", () => {
+      const mainModule = require(path.join(WORKSPACE_ROOT, "desktop", "main.js"));
+      expect(typeof mainModule.buildLocalServerEnv).toBe("function");
+      expect(typeof mainModule.buildLocalServerSpawnSpec).toBe("function");
+      expect(typeof mainModule.parsePortFromServerLog).toBe("function");
+      expect(typeof mainModule.waitForLocalServerReady).toBe("function");
+      expect(typeof mainModule.terminateChildProcess).toBe("function");
+      expect(typeof mainModule.createTrayMenuTemplate).toBe("function");
+
+      const dataDir = "C:\\Users\\Test\\AppData\\Roaming\\PonelePlay";
+      const env = mainModule.buildLocalServerEnv(
+        { PATH: "C:\\Windows\\System32", EXISTING: "keep" },
+        dataDir,
+        { standaloneDir: "C:\\Program Files\\PonelePlay\\resources\\app-server" },
+      );
+
+      expect(env.EXISTING).toBe("keep");
+      expect(env.ELECTRON_RUN_AS_NODE).toBe("1");
+      expect(env.PONELEPLAY_RUNTIME).toBe("local");
+      expect(env.NEXT_PUBLIC_PONELEPLAY_RUNTIME).toBe("local");
+      expect(env.PONELEPLAY_DATA_DIR).toBe(dataDir);
+      expect(env.PONELEPLAY_STANDALONE_DIR).toBe(
+        "C:\\Program Files\\PonelePlay\\resources\\app-server",
+      );
+      expect(env.NODE_ENV).toBe("production");
+
+      const spec = mainModule.buildLocalServerSpawnSpec({
+        execPath: "C:\\Program Files\\PonelePlay\\PonelePlay.exe",
+        serverRoot: "C:\\Program Files\\PonelePlay\\resources\\app-server",
+        dataDir,
+        baseEnv: {},
+      });
+
+      expect(spec.command).toBe("C:\\Program Files\\PonelePlay\\PonelePlay.exe");
+      expect(spec.args[0]).toBe(
+        path.join(
+          "C:\\Program Files\\PonelePlay\\resources\\app-server",
+          "server",
+          "local-server.mjs",
+        ),
+      );
+      expect(spec.args).toContain(`--data-dir=${dataDir}`);
+      expect(spec.env.ELECTRON_RUN_AS_NODE).toBe("1");
+    });
+
+    it("parses active port from server stdout and polls /api/local/runtime-info", async () => {
+      const mainModule = require(path.join(WORKSPACE_ROOT, "desktop", "main.js"));
+
+      expect(
+        mainModule.parsePortFromServerLog(
+          "[PonelePlay Local] Ready on http://192.168.1.50:3004 (port 3004)",
+        ),
+      ).toBe(3004);
+      expect(mainModule.parsePortFromServerLog("unrelated log line")).toBeNull();
+
+      let calls = 0;
+      const fakeFetch = async (url: string) => {
+        calls += 1;
+        if (url === "http://127.0.0.1:3004/api/local/runtime-info" && calls >= 2) {
+          return {
+            ok: true,
+            async json() {
+              return { ok: true, runtime: "local", port: 3004 };
+            },
+          };
+        }
+        throw new Error("ECONNREFUSED");
+      };
+
+      const ready = await mainModule.waitForLocalServerReady({
+        getDiscoveredPort: () => 3004,
+        ports: [3000, 3001, 3004],
+        timeoutMs: 2000,
+        intervalMs: 10,
+        fetchImpl: fakeFetch,
+      });
+
+      expect(ready.port).toBe(3004);
+      expect(ready.url).toBe("http://127.0.0.1:3004");
+      expect(ready.info.runtime).toBe("local");
+    });
+
+    it("terminates child process with SIGTERM and falls back to SIGKILL if needed", async () => {
+      const mainModule = require(path.join(WORKSPACE_ROOT, "desktop", "main.js"));
+
+      const signals: string[] = [];
+      const fakeChild = new EventEmitter() as EventEmitter & {
+        killed: boolean;
+        exitCode: number | null;
+        kill: (sig?: string) => boolean;
+      };
+      fakeChild.killed = false;
+      fakeChild.exitCode = null;
+      fakeChild.kill = (sig = "SIGTERM") => {
+        signals.push(sig);
+        if (sig === "SIGKILL") {
+          fakeChild.killed = true;
+          fakeChild.exitCode = 1;
+          fakeChild.emit("exit", 1, sig);
+        }
+        return true;
+      };
+
+      await mainModule.terminateChildProcess(fakeChild, { graceMs: 25 });
+      expect(signals).toEqual(["SIGTERM", "SIGKILL"]);
+    });
+
+    it("builds tray menu template with Open, Tray Mode, and Quit actions", () => {
+      const mainModule = require(path.join(WORKSPACE_ROOT, "desktop", "main.js"));
+      const calls: string[] = [];
+
+      const template = mainModule.createTrayMenuTemplate({
+        onOpen: () => calls.push("open"),
+        onMinimizeToTray: () => calls.push("tray"),
+        onQuit: () => calls.push("quit"),
+      });
+
+      const labels = template
+        .filter((item: { label?: string }) => typeof item.label === "string")
+        .map((item: { label: string }) => item.label);
+
+      expect(labels).toContain("Abrir PonelePlay");
+      expect(labels).toContain("Modo Bandeja (Ocultar UI — máx. ahorro RAM)");
+      expect(labels).toContain("Salir por completo");
+
+      for (const item of template) {
+        if (typeof item.click === "function") {
+          item.click();
+        }
+      }
+      expect(calls).toEqual(["open", "tray", "quit"]);
+    });
+  });
+
+  describe("desktop/scripts/prepare-standalone.mjs", () => {
+    it("copies .next/standalone, .next/static, public/, server/, and local/sync sources cleanly", async () => {
+      const prepScriptPath = path.join(
+        WORKSPACE_ROOT,
+        "desktop",
+        "scripts",
+        "prepare-standalone.mjs",
+      );
+      expect(fs.existsSync(prepScriptPath)).toBe(true);
+
+      const { prepareStandalone } = await import(pathToFileURL(prepScriptPath).href);
+      expect(typeof prepareStandalone).toBe("function");
+
+      const fakeRepo = makeTempDir("poneleplay-repo-");
+      const outDir = path.join(fakeRepo, "desktop", "resources", "app-server");
+
+      // Create fixture standalone + static + public + server + src/lib/{local,sync}
+      fs.mkdirSync(path.join(fakeRepo, ".next", "standalone", ".next"), { recursive: true });
+      fs.mkdirSync(path.join(fakeRepo, ".next", "static", "chunks"), { recursive: true });
+      fs.mkdirSync(path.join(fakeRepo, "public"), { recursive: true });
+      fs.mkdirSync(path.join(fakeRepo, "server"), { recursive: true });
+      fs.mkdirSync(path.join(fakeRepo, "src", "lib", "local", "network"), { recursive: true });
+      fs.mkdirSync(path.join(fakeRepo, "src", "lib", "sync"), { recursive: true });
+
+      fs.writeFileSync(
+        path.join(fakeRepo, ".next", "standalone", "server.js"),
+        "// next standalone server\n",
+      );
+      fs.writeFileSync(
+        path.join(fakeRepo, ".next", "standalone", "package.json"),
+        JSON.stringify({ name: "poneleplay", version: "0.1.0" }),
+      );
+      fs.writeFileSync(
+        path.join(fakeRepo, ".next", "standalone", ".next", "required-server-files.json"),
+        JSON.stringify({ config: { output: "standalone" } }),
+      );
+      fs.writeFileSync(
+        path.join(fakeRepo, ".next", "static", "chunks", "app.js"),
+        "console.log('chunk');",
+      );
+      fs.writeFileSync(path.join(fakeRepo, "public", "favicon.ico"), "icon");
+      fs.writeFileSync(
+        path.join(fakeRepo, "server", "local-server.mjs"),
+        "// local server entry\n",
+      );
+      fs.writeFileSync(
+        path.join(fakeRepo, "src", "lib", "local", "network", "lan-info.ts"),
+        "export {};\n",
+      );
+      fs.writeFileSync(
+        path.join(fakeRepo, "src", "lib", "sync", "room-engine.ts"),
+        "export {};\n",
+      );
+
+      // Put stale file in outDir to verify clean replacement
+      fs.mkdirSync(outDir, { recursive: true });
+      fs.writeFileSync(path.join(outDir, "stale.txt"), "old");
+
+      await prepareStandalone({ projectRoot: fakeRepo, outputDir: outDir });
+
+      expect(fs.existsSync(path.join(outDir, "stale.txt"))).toBe(false);
+      expect(fs.existsSync(path.join(outDir, "server.js"))).toBe(true);
+      expect(fs.existsSync(path.join(outDir, ".next", "required-server-files.json"))).toBe(true);
+      expect(fs.existsSync(path.join(outDir, ".next", "static", "chunks", "app.js"))).toBe(true);
+      expect(fs.existsSync(path.join(outDir, "public", "favicon.ico"))).toBe(true);
+      expect(fs.existsSync(path.join(outDir, "server", "local-server.mjs"))).toBe(true);
+      expect(
+        fs.existsSync(path.join(outDir, "src", "lib", "local", "network", "lan-info.ts")),
+      ).toBe(true);
+      expect(fs.existsSync(path.join(outDir, "src", "lib", "sync", "room-engine.ts"))).toBe(true);
+    });
+
+    it("throws an explicit error when .next/standalone has not been built", async () => {
+      const prepScriptPath = path.join(
+        WORKSPACE_ROOT,
+        "desktop",
+        "scripts",
+        "prepare-standalone.mjs",
+      );
+      const { prepareStandalone } = await import(pathToFileURL(prepScriptPath).href);
+      const emptyRepo = makeTempDir("poneleplay-empty-");
+
+      await expect(
+        prepareStandalone({
+          projectRoot: emptyRepo,
+          outputDir: path.join(emptyRepo, "desktop", "resources", "app-server"),
+        }),
+      ).rejects.toThrow(/standalone/i);
+    });
+
+    it("unwraps nested standalone root produced in worktree/monorepo builds", async () => {
+      const prepScriptPath = path.join(
+        WORKSPACE_ROOT,
+        "desktop",
+        "scripts",
+        "prepare-standalone.mjs",
+      );
+      const { prepareStandalone } = await import(pathToFileURL(prepScriptPath).href);
+
+      const fakeRepo = makeTempDir("poneleplay-nested-");
+      const nestedRoot = path.join(
+        fakeRepo,
+        ".next",
+        "standalone",
+        ".worktrees",
+        "feat-local-desktop",
+      );
+      const outDir = path.join(fakeRepo, "desktop", "resources", "app-server");
+
+      fs.mkdirSync(path.join(nestedRoot, ".next"), { recursive: true });
+      fs.mkdirSync(path.join(fakeRepo, "server"), { recursive: true });
+      fs.writeFileSync(path.join(nestedRoot, "server.js"), "// nested standalone\n");
+      fs.writeFileSync(
+        path.join(nestedRoot, ".next", "required-server-files.json"),
+        JSON.stringify({ config: { output: "standalone" } }),
+      );
+      fs.writeFileSync(path.join(fakeRepo, "server", "local-server.mjs"), "// entry\n");
+
+      await prepareStandalone({ projectRoot: fakeRepo, outputDir: outDir });
+      expect(fs.existsSync(path.join(outDir, "server.js"))).toBe(true);
+      expect(fs.existsSync(path.join(outDir, ".next", "required-server-files.json"))).toBe(true);
+      expect(fs.existsSync(path.join(outDir, "server", "local-server.mjs"))).toBe(true);
+    });
+  });
+
+  describe("lan-info standalone resolution", () => {
+    it("resolves standalone root from PONELEPLAY_STANDALONE_DIR or packaged standalone files", async () => {
+      const lanInfo = await import("../network/lan-info");
+      expect(typeof lanInfo.resolveStandaloneAppDir).toBe("function");
+
+      const standaloneDir = makeTempDir("poneleplay-standalone-");
+      fs.mkdirSync(path.join(standaloneDir, ".next"), { recursive: true });
+      fs.writeFileSync(path.join(standaloneDir, "server.js"), "// standalone\n");
+      fs.writeFileSync(
+        path.join(standaloneDir, ".next", "required-server-files.json"),
+        JSON.stringify({ config: { output: "standalone" } }),
+      );
+
+      process.env.PONELEPLAY_STANDALONE_DIR = standaloneDir;
+      expect(lanInfo.resolveStandaloneAppDir(WORKSPACE_ROOT, false)).toBe(standaloneDir);
+
+      delete process.env.PONELEPLAY_STANDALONE_DIR;
+      expect(lanInfo.resolveStandaloneAppDir(standaloneDir, false)).toBe(standaloneDir);
+      expect(lanInfo.resolveStandaloneAppDir(WORKSPACE_ROOT, true)).toBeNull();
+    });
+  });
+});
