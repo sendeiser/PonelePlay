@@ -34,7 +34,9 @@
         "from": "resources/app-server",
         "to": "app-server",
         "filter": [
-          "**/*"
+          "**/*",
+          "**/node_modules/**/*",
+          "!**/.worktrees/**"
         ]
       }
     ],

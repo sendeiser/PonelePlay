@@ -307,6 +307,9 @@ export async function prepareStandalone(options = {}) {
   // If Next nested the standalone root due to workspace/worktree lockfiles, unwrap it cleanly.
   const standaloneAppRoot = findStandaloneAppRoot(standaloneDir);
   copyDirClean(standaloneAppRoot, outputDir);
+  for (const strayDir of [".worktrees", ".superpowers"]) {
+    fs.rmSync(path.join(outputDir, strayDir), { recursive: true, force: true });
+  }
 
   const hoistedNodeModules = path.join(standaloneDir, "node_modules");
   if (standaloneAppRoot !== standaloneDir && fs.existsSync(hoistedNodeModules)) {

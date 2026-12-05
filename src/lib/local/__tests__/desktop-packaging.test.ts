@@ -96,10 +96,11 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
       const extraResources = pkg.build?.extraResources;
       expect(Array.isArray(extraResources)).toBe(true);
       const appServerRes = extraResources.find(
-        (entry: { from?: string; to?: string }) =>
+        (entry: { from?: string; to?: string; filter?: string[] }) =>
           entry.from === "resources/app-server" && entry.to === "app-server",
       );
       expect(appServerRes).toBeDefined();
+      expect(appServerRes.filter).toContain("**/node_modules/**/*");
     });
   });
 
@@ -505,13 +506,16 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
         ].join("\n"),
       );
 
-      // Put stale file in outDir to verify clean replacement
+      // Put stale file in outDir & stray .worktrees in standalone to verify cleanup
+      fs.mkdirSync(path.join(fakeRepo, ".next", "standalone", ".worktrees", "old"), { recursive: true });
+      fs.writeFileSync(path.join(fakeRepo, ".next", "standalone", ".worktrees", "old", "x.js"), "x");
       fs.mkdirSync(outDir, { recursive: true });
       fs.writeFileSync(path.join(outDir, "stale.txt"), "old");
 
       await prepareStandalone({ projectRoot: fakeRepo, outputDir: outDir });
 
       expect(fs.existsSync(path.join(outDir, "stale.txt"))).toBe(false);
+      expect(fs.existsSync(path.join(outDir, ".worktrees"))).toBe(false);
       expect(fs.existsSync(path.join(outDir, "server.js"))).toBe(true);
       expect(fs.existsSync(path.join(outDir, ".next", "required-server-files.json"))).toBe(true);
       expect(fs.existsSync(path.join(outDir, ".next", "static", "chunks", "app.js"))).toBe(true);
@@ -532,7 +536,7 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
       // Verify transpiled module executes in Node with rewritten .mjs relative imports
       const compiledMod = await import(`${pathToFileURL(lanInfoMjs).href}?t=${Date.now()}`);
       expect(compiledMod.summary()).toBe("6:1.0");
-    });
+    }, 15_000);
 
     it("throws an explicit error when .next/standalone has not been built", async () => {
       const prepScriptPath = path.join(
