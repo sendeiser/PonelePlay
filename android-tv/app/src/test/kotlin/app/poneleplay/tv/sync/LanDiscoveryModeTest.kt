@@ -121,4 +121,24 @@ class LanDiscoveryModeTest {
         )
         assertEquals("https://poneleplay.netlify.app", resolveEffectiveServerUrl(null))
     }
+
+    @Test
+    fun buildSubnetFallbackPorts_returnsUniqueOrderedPortsIncludingCachedAndLocalRange() {
+        assertEquals(
+            listOf(3004, 3000, 3001, 3002, 4321),
+            buildSubnetFallbackPorts(3004)
+        )
+        assertEquals(
+            listOf(3000, 3001, 3002, 4321),
+            buildSubnetFallbackPorts(3000)
+        )
+        assertEquals(
+            listOf(4321, 3000, 3001, 3002),
+            buildSubnetFallbackPorts(4321)
+        )
+        assertEquals(
+            listOf(3000, 3001, 3002, 4321),
+            buildSubnetFallbackPorts(-1)
+        )
+    }
 }

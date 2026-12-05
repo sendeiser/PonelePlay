@@ -117,5 +117,31 @@ describe("TV Pairing API", () => {
     expect(mockFrom).toHaveBeenCalledWith("player_devices");
     expect(mockUpdate).toHaveBeenCalled();
   });
+
+  it("never falls back to /api/tv/pair when confirm_tv_pairing_code fails with license/policy errors", async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+
+    try {
+      for (const policyErr of [
+        "LICENSE_LIMIT_TV",
+        "CLOCK_ROLLBACK_DETECTED",
+        "LICENSE_EXPIRED",
+      ]) {
+        mockRpc.mockResolvedValueOnce({
+          data: null,
+          error: { message: policyErr, code: policyErr },
+        });
+
+        await expect(
+          confirmTvPairingCode("billar-aurora", "123456", "TV Extra"),
+        ).rejects.toThrow(policyErr);
+      }
+
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 

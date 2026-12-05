@@ -1,4 +1,4 @@
-﻿import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   acquireSyncClient,
   releaseSyncClient,
@@ -59,9 +59,17 @@ describe("PoneleSyncClient & server-notify", () => {
   const origLanPort = process.env.NEXT_PUBLIC_LAN_HUB_PORT;
   const origSyncHttp = process.env.SYNC_HTTP_URL;
   const origSyncSecret = process.env.SYNC_SHARED_SECRET;
+  const origRuntime = process.env.PONELEPLAY_RUNTIME;
+  const origPublicRuntime = process.env.NEXT_PUBLIC_PONELEPLAY_RUNTIME;
 
   beforeEach(() => {
     FakeWebSocket.instances = [];
+    delete (globalThis as { __PONELEPLAY_RUNTIME__?: unknown }).__PONELEPLAY_RUNTIME__;
+    delete (globalThis as { __PONELEPLAY_LAN_PORT__?: unknown }).__PONELEPLAY_LAN_PORT__;
+    delete (globalThis as { __poneleplayLocalSyncNotifier?: unknown })
+      .__poneleplayLocalSyncNotifier;
+    delete process.env.PONELEPLAY_RUNTIME;
+    delete process.env.NEXT_PUBLIC_PONELEPLAY_RUNTIME;
     if (typeof window !== "undefined") {
       try {
         window.localStorage?.clear();
@@ -79,6 +87,14 @@ describe("PoneleSyncClient & server-notify", () => {
     vi.unstubAllGlobals();
     if (originalWebSocket) globalThis.WebSocket = originalWebSocket;
     if (originalFetch) globalThis.fetch = originalFetch;
+    delete (globalThis as { __PONELEPLAY_RUNTIME__?: unknown }).__PONELEPLAY_RUNTIME__;
+    delete (globalThis as { __PONELEPLAY_LAN_PORT__?: unknown }).__PONELEPLAY_LAN_PORT__;
+    delete (globalThis as { __poneleplayLocalSyncNotifier?: unknown })
+      .__poneleplayLocalSyncNotifier;
+    if (origRuntime === undefined) delete process.env.PONELEPLAY_RUNTIME;
+    else process.env.PONELEPLAY_RUNTIME = origRuntime;
+    if (origPublicRuntime === undefined) delete process.env.NEXT_PUBLIC_PONELEPLAY_RUNTIME;
+    else process.env.NEXT_PUBLIC_PONELEPLAY_RUNTIME = origPublicRuntime;
     if (origSyncWsUrl === undefined) delete process.env.NEXT_PUBLIC_SYNC_WS_URL;
     else process.env.NEXT_PUBLIC_SYNC_WS_URL = origSyncWsUrl;
     if (origLanPort === undefined) delete process.env.NEXT_PUBLIC_LAN_HUB_PORT;
@@ -281,5 +297,73 @@ describe("PoneleSyncClient & server-notify", () => {
 
     releaseSyncClient(master);
     releaseSyncClient(tv);
+  });
+
+  it("connects PoneleSyncClient to window.location host/port (not 4321 or Cloudflare) when __PONELEPLAY_RUNTIME__='local'", () => {
+    delete process.env.NEXT_PUBLIC_SYNC_WS_URL;
+    delete process.env.NEXT_PUBLIC_LAN_HUB_PORT;
+    (globalThis as { __PONELEPLAY_RUNTIME__?: string }).__PONELEPLAY_RUNTIME__ = "local";
+    (globalThis as { __PONELEPLAY_LAN_PORT__?: number }).__PONELEPLAY_LAN_PORT__ = 3004;
+    vi.stubGlobal("location", new URL("http://192.168.1.77:3004/panel/bar-local"));
+
+    const master = acquireSyncClient({ slug: "bar-local", role: "master" });
+    expect(master.hasTargetsConfigured()).toBe(true);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    const wsUrl = FakeWebSocket.instances[0].url;
+    expect(wsUrl).toContain("ws://192.168.1.77:3004/ws/bar-local");
+    expect(wsUrl).not.toContain(":4321");
+    expect(wsUrl).not.toContain("workers.dev");
+
+    FakeWebSocket.instances[0].simulateOpen();
+    expect(master.getStatus().transport).toBe("lan");
+    releaseSyncClient(master);
+  });
+
+  it("uses localhost/127.0.0.1 window.location for master and wss: on https LAN proxy when local runtime is active", () => {
+    (globalThis as { __PONELEPLAY_RUNTIME__?: string }).__PONELEPLAY_RUNTIME__ = "local";
+    vi.stubGlobal("location", new URL("https://salon.local/tv/bar-tls"));
+
+    const tv = acquireSyncClient({ slug: "bar-tls", role: "tv" });
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(FakeWebSocket.instances[0].url).toContain("wss://salon.local:443/ws/bar-tls");
+    releaseSyncClient(tv);
+
+    FakeWebSocket.instances = [];
+    vi.stubGlobal("location", new URL("http://localhost:3007/panel/bar-local"));
+    const master = acquireSyncClient({ slug: "bar-local", role: "master" });
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(FakeWebSocket.instances[0].url).toContain("ws://localhost:3007/ws/bar-local");
+    releaseSyncClient(master);
+  });
+
+  it("notifySyncRoom invokes __poneleplayLocalSyncNotifier and skips external HTTP when PONELEPLAY_RUNTIME='local'", async () => {
+    process.env.PONELEPLAY_RUNTIME = "local";
+    const fetchMock = vi.fn().mockRejectedValue(new Error("Should never fetch Cloudflare in local mode"));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const localCalls: Array<{ slug: string; options: unknown }> = [];
+    (globalThis as { __poneleplayLocalSyncNotifier?: unknown }).__poneleplayLocalSyncNotifier = (
+      slug: string,
+      options: unknown,
+    ) => {
+      localCalls.push({ slug, options });
+    };
+
+    const result = await notifySyncRoom("bar-local", {
+      partyEvent: { type: "party_duel_start" },
+      refreshFromOrigin: true,
+    });
+
+    expect(result).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(localCalls).toEqual([
+      {
+        slug: "bar-local",
+        options: {
+          partyEvent: { type: "party_duel_start" },
+          refreshFromOrigin: true,
+        },
+      },
+    ]);
   });
 });

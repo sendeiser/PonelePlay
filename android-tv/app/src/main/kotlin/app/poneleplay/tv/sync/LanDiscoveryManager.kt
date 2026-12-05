@@ -94,6 +94,22 @@ fun resolveEffectiveCloudWsBaseUrl(
     }
 }
 
+fun buildSubnetFallbackPorts(
+    preferredPort: Int = 3000,
+    extraPorts: List<Int> = listOf(3000, 3001, 3002, 4321)
+): List<Int> {
+    val ports = mutableListOf<Int>()
+    if (preferredPort in 1..65535) {
+        ports.add(preferredPort)
+    }
+    for (p in extraPorts) {
+        if (p in 1..65535 && p !in ports) {
+            ports.add(p)
+        }
+    }
+    return if (ports.isEmpty()) listOf(3000, 3001, 3002, 4321) else ports
+}
+
 /**
  * Discovers PonelePlay LAN Hub instances advertising `_poneleplay._tcp.` on local Wi-Fi/Ethernet.
  * Serializes resolveService calls so Android NsdManager never errors with FAILURE_ALREADY_ACTIVE.
@@ -305,10 +321,18 @@ class LanDiscoveryManager(context: Context) {
      */
     suspend fun scanLocalSubnetForLanHub(
         priorityHosts: List<String> = emptyList(),
-        port: Int = 4321
+        port: Int = 4321,
+        fallbackPorts: List<Int> = buildSubnetFallbackPorts(port)
     ): DiscoveredLanHub? = withContext(Dispatchers.IO) {
-        val cleanPriority = priorityHosts.mapNotNull {
-            SyncClockEstimator.normalizeLanHostAndPort(it, port)?.let { (h, p) -> "$h:$p" }
+        val portsToScan = buildSubnetFallbackPorts(port, fallbackPorts)
+        val cleanPriority = priorityHosts.flatMap { raw ->
+            val trimmed = raw.trim()
+            if (trimmed.contains(':') && !trimmed.startsWith("http://", ignoreCase = true) && !trimmed.startsWith("https://", ignoreCase = true)) {
+                listOfNotNull(SyncClockEstimator.normalizeLanHostAndPort(trimmed, port)?.let { (h, p) -> "$h:$p" })
+            } else {
+                val baseHost = SyncClockEstimator.normalizeLanHostAndPort(trimmed, port)?.first
+                if (baseHost != null) portsToScan.map { p -> "$baseHost:$p" } else emptyList()
+            }
         }.distinct()
 
         if (cleanPriority.isNotEmpty()) {
@@ -345,8 +369,13 @@ class LanDiscoveryManager(context: Context) {
                     semaphore.withPermit {
                         if (winner.get() != null) return@async null
                         val candidateIp = "$prefix.$lastOctet"
-                        probeLanHost(candidateIp, port, 420)?.also { found ->
-                            winner.compareAndSet(null, found)
+                        for (candidatePort in portsToScan) {
+                            if (winner.get() != null) break
+                            val found = probeLanHost(candidateIp, candidatePort, 420)
+                            if (found != null) {
+                                winner.compareAndSet(null, found)
+                                break
+                            }
                         }
                     }
                 }

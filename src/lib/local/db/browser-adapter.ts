@@ -601,11 +601,62 @@ export function createLocalBrowserClient() {
               error: null,
             };
           },
-          async upload() {
-            return {
-              data: null,
-              error: { message: "Use local upload endpoint for audio files" },
-            };
+          async upload(
+            storagePath: string,
+            fileBody: Blob | File | Uint8Array | ArrayBuffer | string,
+            options?: { upsert?: boolean; contentType?: string },
+          ) {
+            try {
+              const formData = new FormData();
+              const blob =
+                typeof Blob !== "undefined" && fileBody instanceof Blob
+                  ? fileBody
+                  : new Blob([fileBody as BlobPart], {
+                      type: options?.contentType || "audio/mpeg",
+                    });
+              const fileName = storagePath.split("/").pop() || "track.mp3";
+              formData.append("file", blob, fileName);
+              formData.append("path", storagePath);
+              if (options?.upsert) {
+                formData.append("upsert", "1");
+              }
+
+              const res = await fetch("/api/local/upload", {
+                method: "POST",
+                credentials: "same-origin",
+                body: formData,
+              });
+              const json = (await res.json().catch(() => null)) as {
+                ok?: boolean;
+                path?: string;
+                error?: string;
+              } | null;
+
+              if (!res.ok || !json?.ok || !json.path) {
+                return {
+                  data: null,
+                  error: {
+                    message: json?.error || `Upload failed (${res.status})`,
+                  },
+                };
+              }
+
+              return {
+                data: {
+                  path: json.path,
+                  id: json.path,
+                  fullPath: `${bucket}/${json.path}`,
+                },
+                error: null,
+              };
+            } catch (err) {
+              return {
+                data: null,
+                error: {
+                  message: err instanceof Error ? err.message : "Upload failed",
+                },
+              };
+            }
           },
           async remove() {
             return {

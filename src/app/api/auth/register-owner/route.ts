@@ -1,5 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createAdminSupabase } from "@/lib/api/supabase/admin";
+import { isLocalRuntime } from "@/lib/local/runtime";
+import { getLocalDb } from "@/lib/local/db/connection";
+import { ensureDbSchemaReady } from "@/lib/local/db/rpc-schema";
+import {
+  isInitialSetupCompleted,
+  LocalAuthError,
+  setupInitialOwnerAndVenue,
+} from "@/lib/local/auth/local-auth-service";
+import {
+  createSessionPayload,
+  LOCAL_SESSION_COOKIE_NAME,
+  LOCAL_SESSION_TTL_SECONDS,
+  signSessionToken,
+} from "@/lib/local/auth/session";
 
 export async function POST(req: NextRequest) {
   try {
@@ -37,6 +51,66 @@ export async function POST(req: NextRequest) {
         { ok: false, error: "El enlace del bar debe tener al menos 3 caracteres." },
         { status: 400 },
       );
+    }
+
+    if (isLocalRuntime()) {
+      const db = getLocalDb();
+      ensureDbSchemaReady(db);
+
+      if (isInitialSetupCompleted(db)) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: "El setup inicial ya fue completado.",
+            code: "SETUP_ALREADY_COMPLETED",
+          },
+          { status: 409 },
+        );
+      }
+
+      try {
+        const setup = await setupInitialOwnerAndVenue(
+          { venueName, email, password, slug, venueType },
+          db,
+        );
+
+        const payload = createSessionPayload({
+          userId: setup.userId,
+          venueId: setup.venueId,
+          role: "owner",
+          email: setup.email,
+          name: venueName,
+        });
+        const token = signSessionToken(payload);
+
+        const forwardedProto = req.headers.get("x-forwarded-proto");
+        const isHttps = forwardedProto
+          ? forwardedProto.split(",")[0].trim().toLowerCase() === "https"
+          : req.nextUrl.protocol === "https:";
+
+        const res = NextResponse.json({
+          ok: true,
+          slug: setup.slug,
+          venueId: setup.venueId,
+          venueType,
+        });
+        res.cookies.set(LOCAL_SESSION_COOKIE_NAME, token, {
+          httpOnly: true,
+          sameSite: "lax",
+          path: "/",
+          secure: isHttps,
+          maxAge: LOCAL_SESSION_TTL_SECONDS,
+        });
+        return res;
+      } catch (err) {
+        if (err instanceof LocalAuthError) {
+          return NextResponse.json(
+            { ok: false, error: err.message, code: err.code },
+            { status: err.status },
+          );
+        }
+        throw err;
+      }
     }
 
     const admin = createAdminSupabase();

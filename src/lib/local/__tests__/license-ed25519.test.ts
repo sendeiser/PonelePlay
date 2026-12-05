@@ -520,7 +520,10 @@ describe("Task 7: Ed25519 PPL1 license engine, machineId, clock rollback and RPC
     });
     expect(tv3Tampered.error?.code).toBe("LICENSE_LIMIT_TV");
 
-    // Expired license blocks protected RPCs with LICENSE_EXPIRED
+    // Expired license mid-night grace (Spec §3):
+    // - join_night allows guests up to maxGuests on an already-open night
+    // - exceeding maxGuests still fails with LICENSE_LIMIT_GUESTS
+    // - opening a new night or pairing a new TV remains blocked with LICENSE_EXPIRED
     const expiredKey = signTestLicenseToken(
       {
         v: 1,
@@ -529,18 +532,37 @@ describe("Task 7: Ed25519 PPL1 license engine, machineId, clock rollback and RPC
         plan: "monthly",
         issuedAt: nowMs - 10_000,
         expiresAt: nowMs + 60_000,
-        limits: { maxTvs: 10, maxGuests: 500 },
+        limits: { maxTvs: 10, maxGuests: 17 },
       },
       privateKey,
     );
     activateLicenseKey(db, expiredKey, machineId, nowMs + 3000);
     const spyNow = vi.spyOn(Date, "now").mockReturnValue(nowMs + 120_000);
     try {
-      const expiredJoin = executeLocalRpc(db, "join_night", {
+      const graceJoin = executeLocalRpc(db, "join_night", {
         p_venue_slug: "trial-bar",
         p_participant_key: "guest-17",
       });
-      expect(expiredJoin.error?.code).toBe("LICENSE_EXPIRED");
+      expect(graceJoin.error).toBeNull();
+
+      const graceCapBlocked = executeLocalRpc(db, "join_night", {
+        p_venue_slug: "trial-bar",
+        p_participant_key: "guest-18",
+      });
+      expect(graceCapBlocked.error?.code).toBe("LICENSE_LIMIT_GUESTS");
+
+      const expiredPair = executeLocalRpc(db, "owner_pair_player", {
+        p_venue_id: venueId,
+        p_name: "TV Expired",
+      });
+      expect(expiredPair.error?.code).toBe("LICENSE_EXPIRED");
+
+      // Closing and attempting to open a new night while expired is blocked with LICENSE_EXPIRED
+      executeLocalRpc(db, "owner_close_night", { p_venue_id: venueId });
+      const expiredOpen = executeLocalRpc(db, "owner_open_night", {
+        p_venue_id: venueId,
+      });
+      expect(expiredOpen.error?.code).toBe("LICENSE_EXPIRED");
     } finally {
       spyNow.mockRestore();
     }

@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { SettingsManager } from "@/components/panel/settings-manager";
+import { isLocalRuntime } from "@/lib/local/runtime";
 
 export const metadata: Metadata = {
   title: "Ajustes del Local · Panel PonelePlay",
@@ -13,5 +14,5 @@ export default async function AjustesPage({
 }) {
   const { slug } = await params;
 
-  return <SettingsManager slug={slug} />;
+  return <SettingsManager slug={slug} isLocal={isLocalRuntime()} />;
 }

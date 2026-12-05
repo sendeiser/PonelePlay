@@ -80,6 +80,7 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
 
       const pkg = JSON.parse(fs.readFileSync(desktopPkgPath, "utf8"));
       expect(pkg.main).toBe("main.js");
+      expect(pkg.scripts?.["build:desktop"]).toBeTruthy();
       expect(pkg.scripts?.["pack:win"]).toBeTruthy();
       expect(pkg.scripts?.["dist:win"]).toBeTruthy();
       expect(pkg.devDependencies?.electron).toBeTruthy();
@@ -88,6 +89,7 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
       expect(pkg.build?.asar).toBe(true);
       expect(pkg.build?.win?.target).toContain("nsis");
       expect(pkg.build?.nsis?.oneClick).toBe(false);
+      expect(pkg.build?.nsis?.perMachine).toBe(true);
       expect(pkg.build?.nsis?.allowToChangeInstallationDirectory).toBe(true);
       expect(pkg.build?.nsis?.include).toBe("installer.nsh");
 
@@ -185,6 +187,78 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
       );
       expect(spec.args).toContain(`--data-dir=${dataDir}`);
       expect(spec.env.ELECTRON_RUN_AS_NODE).toBe("1");
+
+      // Node 22 (e.g. Electron 35) passes --experimental-sqlite; Node 24 omits it
+      const node22Spec = mainModule.buildLocalServerSpawnSpec({
+        execPath: "C:\\Program Files\\PonelePlay\\PonelePlay.exe",
+        serverRoot: "C:\\Program Files\\PonelePlay\\resources\\app-server",
+        dataDir,
+        baseEnv: {},
+        nodeVersion: "22.14.0",
+      });
+      expect(node22Spec.args[0]).toBe("--experimental-sqlite");
+      expect(node22Spec.args[1]).toBe(
+        path.join(
+          "C:\\Program Files\\PonelePlay\\resources\\app-server",
+          "server",
+          "local-server.mjs",
+        ),
+      );
+
+      const node24Spec = mainModule.buildLocalServerSpawnSpec({
+        execPath: "C:\\Program Files\\PonelePlay\\PonelePlay.exe",
+        serverRoot: "C:\\Program Files\\PonelePlay\\resources\\app-server",
+        dataDir,
+        baseEnv: {},
+        nodeVersion: "24.14.0",
+      });
+      expect(node24Spec.args).not.toContain("--experimental-sqlite");
+      expect(node24Spec.args[0]).toBe(
+        path.join(
+          "C:\\Program Files\\PonelePlay\\resources\\app-server",
+          "server",
+          "local-server.mjs",
+        ),
+      );
+    });
+
+    it("aborts waitForLocalServerReady immediately when child process exits prematurely or shouldAbort triggers", async () => {
+      const mainModule = require(path.join(WORKSPACE_ROOT, "desktop", "main.js"));
+      const fakeChild = new EventEmitter() as EventEmitter & {
+        exitCode: number | null;
+      };
+      fakeChild.exitCode = null;
+
+      const neverReadyFetch = async () => {
+        throw new Error("ECONNREFUSED");
+      };
+
+      setTimeout(() => {
+        fakeChild.exitCode = 1;
+        fakeChild.emit("exit", 1, null);
+      }, 25);
+
+      const startedAt = Date.now();
+      await expect(
+        mainModule.waitForLocalServerReady({
+          child: fakeChild,
+          ports: [3000],
+          timeoutMs: 15000,
+          intervalMs: 50,
+          fetchImpl: neverReadyFetch,
+        }),
+      ).rejects.toThrow(/prematurely|exited/i);
+      expect(Date.now() - startedAt).toBeLessThan(2000);
+
+      await expect(
+        mainModule.waitForLocalServerReady({
+          shouldAbort: () => "Child crashed during boot",
+          ports: [3000],
+          timeoutMs: 15000,
+          intervalMs: 50,
+          fetchImpl: neverReadyFetch,
+        }),
+      ).rejects.toThrow(/Child crashed/i);
     });
 
     it("parses active port from server stdout and polls /api/local/runtime-info", async () => {
@@ -369,7 +443,7 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
   });
 
   describe("desktop/scripts/prepare-standalone.mjs", () => {
-    it("copies .next/standalone, .next/static, public/, server/, and local/sync sources cleanly", async () => {
+    it("copies .next/standalone, .next/static, public/, server/, and transpiles src/lib/{local,sync,domain} to runnable .mjs with zero .ts files", async () => {
       const prepScriptPath = path.join(
         WORKSPACE_ROOT,
         "desktop",
@@ -384,13 +458,14 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
       const fakeRepo = makeTempDir("poneleplay-repo-");
       const outDir = path.join(fakeRepo, "desktop", "resources", "app-server");
 
-      // Create fixture standalone + static + public + server + src/lib/{local,sync}
+      // Create fixture standalone + static + public + server + src/lib/{local,sync,domain}
       fs.mkdirSync(path.join(fakeRepo, ".next", "standalone", ".next"), { recursive: true });
       fs.mkdirSync(path.join(fakeRepo, ".next", "static", "chunks"), { recursive: true });
       fs.mkdirSync(path.join(fakeRepo, "public"), { recursive: true });
       fs.mkdirSync(path.join(fakeRepo, "server"), { recursive: true });
       fs.mkdirSync(path.join(fakeRepo, "src", "lib", "local", "network"), { recursive: true });
       fs.mkdirSync(path.join(fakeRepo, "src", "lib", "sync"), { recursive: true });
+      fs.mkdirSync(path.join(fakeRepo, "src", "lib", "domain"), { recursive: true });
 
       fs.writeFileSync(
         path.join(fakeRepo, ".next", "standalone", "server.js"),
@@ -414,12 +489,20 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
         "// local server entry\n",
       );
       fs.writeFileSync(
-        path.join(fakeRepo, "src", "lib", "local", "network", "lan-info.ts"),
-        "export {};\n",
+        path.join(fakeRepo, "src", "lib", "domain", "codes.ts"),
+        "export const CODE_LENGTH: number = 6;\n",
       );
       fs.writeFileSync(
         path.join(fakeRepo, "src", "lib", "sync", "room-engine.ts"),
-        "export {};\n",
+        "export const ENGINE_VERSION: string = '1.0';\n",
+      );
+      fs.writeFileSync(
+        path.join(fakeRepo, "src", "lib", "local", "network", "lan-info.ts"),
+        [
+          'import { CODE_LENGTH } from "@/lib/domain/codes";',
+          'import { ENGINE_VERSION } from "../../sync/room-engine";',
+          "export const summary = (): string => `${CODE_LENGTH}:${ENGINE_VERSION}`;",
+        ].join("\n"),
       );
 
       // Put stale file in outDir to verify clean replacement
@@ -434,10 +517,21 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
       expect(fs.existsSync(path.join(outDir, ".next", "static", "chunks", "app.js"))).toBe(true);
       expect(fs.existsSync(path.join(outDir, "public", "favicon.ico"))).toBe(true);
       expect(fs.existsSync(path.join(outDir, "server", "local-server.mjs"))).toBe(true);
-      expect(
-        fs.existsSync(path.join(outDir, "src", "lib", "local", "network", "lan-info.ts")),
-      ).toBe(true);
-      expect(fs.existsSync(path.join(outDir, "src", "lib", "sync", "room-engine.ts"))).toBe(true);
+
+      // Transpiled .mjs outputs exist and zero .ts files remain under outDir/src
+      const lanInfoMjs = path.join(outDir, "src", "lib", "local", "network", "lan-info.mjs");
+      const roomEngineMjs = path.join(outDir, "src", "lib", "sync", "room-engine.mjs");
+      const domainCodesMjs = path.join(outDir, "src", "lib", "domain", "codes.mjs");
+      expect(fs.existsSync(lanInfoMjs)).toBe(true);
+      expect(fs.existsSync(roomEngineMjs)).toBe(true);
+      expect(fs.existsSync(domainCodesMjs)).toBe(true);
+      expect(fs.existsSync(path.join(outDir, "src", "lib", "local", "network", "lan-info.ts"))).toBe(false);
+      expect(fs.existsSync(path.join(outDir, "src", "lib", "sync", "room-engine.ts"))).toBe(false);
+      expect(fs.existsSync(path.join(outDir, "src", "lib", "domain", "codes.ts"))).toBe(false);
+
+      // Verify transpiled module executes in Node with rewritten .mjs relative imports
+      const compiledMod = await import(`${pathToFileURL(lanInfoMjs).href}?t=${Date.now()}`);
+      expect(compiledMod.summary()).toBe("6:1.0");
     });
 
     it("throws an explicit error when .next/standalone has not been built", async () => {

@@ -26,6 +26,7 @@ const OPERATOR_ONLY_READ_TABLES = new Set(["player_devices"]);
 
 const OWNER_ONLY_WRITE_TABLES = new Set([
   "venues",
+  "venue_settings",
   "venue_playlists",
   "playlist_tracks",
   "tracks",

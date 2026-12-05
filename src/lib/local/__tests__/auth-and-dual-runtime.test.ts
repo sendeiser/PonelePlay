@@ -38,6 +38,16 @@ import {
 import { POST as localQueryPost } from "../../../app/api/local/query/route";
 import { POST as localRpcPost } from "../../../app/api/local/rpc/route";
 import { GET as localRuntimeInfoGet } from "../../../app/api/local/runtime-info/route";
+import { POST as registerOwnerPost } from "../../../app/api/auth/register-owner/route";
+import { GET as tvFeedGet } from "../../../app/api/tv/[slug]/route";
+import { POST as tvPairPost } from "../../../app/api/tv/pair/route";
+import { GET as audioGet } from "../../../app/api/audio/route";
+import {
+  registerLocalLicensePolicyHook,
+  resetLocalLicensePolicyHook,
+} from "../db/rpcs";
+import { initializeTrialIfNeeded } from "../license/license-service";
+import { getMachineId } from "../license/machine-id";
 
 describe("local auth, dual-runtime adapters, middleware, and /api/local routes", () => {
   let tempDir: string;
@@ -60,6 +70,9 @@ describe("local auth, dual-runtime adapters, middleware, and /api/local routes",
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+    delete (globalThis as { __PONELEPLAY_RUNTIME__?: unknown }).__PONELEPLAY_RUNTIME__;
+    delete (globalThis as { __PONELEPLAY_LAN_PORT__?: unknown }).__PONELEPLAY_LAN_PORT__;
+    resetLocalLicensePolicyHook();
     closeLocalDb();
 
     const restore = (key: string, val: string | undefined) => {
@@ -718,6 +731,7 @@ describe("local auth, dual-runtime adapters, middleware, and /api/local routes",
     for (const ownerOnlyTable of [
       "tracks",
       "venues",
+      "venue_settings",
       "venue_playlists",
       "playlist_tracks",
       "fallback_tracks",
@@ -860,5 +874,306 @@ describe("local auth, dual-runtime adapters, middleware, and /api/local routes",
       expect(content).not.toMatch(/from\s+["']node:/);
       expect(content).not.toMatch(/require\(\s*["']node:/);
     }
+  });
+
+  it("createBrowserSupabase() detects globalThis.__PONELEPLAY_RUNTIME__ === 'local' when NEXT_PUBLIC env is not inlined", () => {
+    delete process.env.PONELEPLAY_RUNTIME;
+    delete process.env.NEXT_PUBLIC_PONELEPLAY_RUNTIME;
+    (globalThis as { __PONELEPLAY_RUNTIME__?: unknown }).__PONELEPLAY_RUNTIME__ = "local";
+
+    const injectedLocalBrowser = createBrowserSupabase() as unknown as Record<string, unknown>;
+    expect(injectedLocalBrowser.supabaseUrl).toBeUndefined();
+    expect(typeof injectedLocalBrowser.from).toBe("function");
+
+    // Explicit PONELEPLAY_RUNTIME="cloud" still overrides window/global marker on server
+    process.env.PONELEPLAY_RUNTIME = "cloud";
+    process.env.NEXT_PUBLIC_SUPABASE_URL = "https://example.supabase.co";
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon-key-cloud";
+    const cloudOverride = createBrowserSupabase() as unknown as Record<string, unknown>;
+    expect(cloudOverride.supabaseUrl).toBe("https://example.supabase.co");
+  });
+
+  it("POST /api/local/upload enforces 404/401/403/400, saves MP3 via saveLocalMediaFile, and wires browser-adapter storage upload", async () => {
+    const uploadMod = (await import("../../../app/api/local/upload/route")) as {
+      POST: (req: NextRequest) => Promise<Response>;
+    };
+
+    // 1. 404 when !isLocalRuntime()
+    delete process.env.PONELEPLAY_RUNTIME;
+    delete process.env.NEXT_PUBLIC_PONELEPLAY_RUNTIME;
+    const r404 = await uploadMod.POST(
+      new NextRequest("http://localhost:3000/api/local/upload", { method: "POST" }),
+    );
+    expect(r404.status).toBe(404);
+
+    // 2. Setup owner + staff in local mode
+    process.env.PONELEPLAY_RUNTIME = "local";
+    const db = getLocalDb();
+    ensureDbSchemaReady(db);
+    const setup = await setupInitialOwnerAndVenue(
+      { venueName: "Bar Upload", email: "owner@upload.local", password: "password123" },
+      db,
+    );
+    const staffRes = executeLocalRpc(
+      db,
+      "owner_create_staff",
+      { p_venue_id: setup.venueId, p_name: "Mozo Upload", p_pin: "778899" },
+      { ownerId: setup.userId },
+    );
+    const staffId = (staffRes.data as { staffId: string }).staffId;
+
+    const ownerToken = signSessionToken({
+      userId: setup.userId,
+      venueId: setup.venueId,
+      role: "owner",
+      email: setup.email,
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    });
+    const staffToken = signSessionToken({
+      userId: staffId,
+      venueId: setup.venueId,
+      role: "staff",
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    });
+    const ownerCookie = `${LOCAL_SESSION_COOKIE_NAME}=${ownerToken}`;
+    const staffCookie = `${LOCAL_SESSION_COOKIE_NAME}=${staffToken}`;
+
+    // 401 unauthenticated
+    const unauthForm = new FormData();
+    unauthForm.append("file", new File([Buffer.from("ID3test")], "track.mp3", { type: "audio/mpeg" }));
+    const r401 = await uploadMod.POST(
+      new NextRequest("http://localhost:3000/api/local/upload", {
+        method: "POST",
+        body: unauthForm,
+      }),
+    );
+    expect(r401.status).toBe(401);
+
+    // 403 staff
+    const staffForm = new FormData();
+    staffForm.append("file", new File([Buffer.from("ID3test")], "track.mp3", { type: "audio/mpeg" }));
+    const r403 = await uploadMod.POST(
+      new NextRequest("http://localhost:3000/api/local/upload", {
+        method: "POST",
+        headers: { cookie: staffCookie },
+        body: staffForm,
+      }),
+    );
+    expect(r403.status).toBe(403);
+
+    // 400 invalid extension / spoofed HTML
+    const badExtForm = new FormData();
+    badExtForm.append("file", new File([Buffer.from("MZ...")], "evil.exe", { type: "application/octet-stream" }));
+    const r400Ext = await uploadMod.POST(
+      new NextRequest("http://localhost:3000/api/local/upload", {
+        method: "POST",
+        headers: { cookie: ownerCookie },
+        body: badExtForm,
+      }),
+    );
+    expect(r400Ext.status).toBe(400);
+
+    const htmlForm = new FormData();
+    htmlForm.append("file", new File([Buffer.from("<!doctype html><html></html>")], "fake.mp3", { type: "audio/mpeg" }));
+    const r400Html = await uploadMod.POST(
+      new NextRequest("http://localhost:3000/api/local/upload", {
+        method: "POST",
+        headers: { cookie: ownerCookie },
+        body: htmlForm,
+      }),
+    );
+    expect(r400Html.status).toBe(400);
+
+    // 3. Wire browser-adapter .storage.from("track-audio").upload() -> POST /api/local/upload -> /api/audio
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const urlStr = typeof input === "string" ? input : input.toString();
+      const absUrl = urlStr.startsWith("http") ? urlStr : `http://localhost:3000${urlStr}`;
+      const headers = new Headers(init?.headers);
+      headers.set("cookie", ownerCookie);
+      const req = new NextRequest(absUrl, {
+        method: init?.method || "GET",
+        headers,
+        body: init?.body,
+      });
+      if (absUrl.includes("/api/local/upload")) return uploadMod.POST(req);
+      if (absUrl.includes("/api/local/query")) return localQueryPost(req);
+      return new Response("Not Found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const browserClient = createLocalBrowserClient();
+    const mp3Bytes = Buffer.from("ID3\x03\x00\x00\x00\x00\x00\x00AUDIO_FRAME_BYTES");
+    const uploadRes = await browserClient.storage
+      .from("track-audio")
+      .upload(`${setup.venueId}/abc123.mp3`, new File([mp3Bytes], "abc123.mp3", { type: "audio/mpeg" }), {
+        contentType: "audio/mpeg",
+      });
+    expect(uploadRes.error).toBeNull();
+    expect(uploadRes.data?.path).toMatch(/^tracks\/.+\.mp3$/);
+
+    // Insert track row and stream back via /api/audio
+    const storedPath = uploadRes.data!.path;
+    const insertRes = await browserClient
+      .from("tracks")
+      .insert({
+        venue_id: setup.venueId,
+        source: "upload",
+        title: "Local MP3",
+        artist: "DJ Local",
+        storage_path: storedPath,
+        dedupe_key: "file:abc123",
+        status: "active",
+      })
+      .select()
+      .single();
+    expect(insertRes.error).toBeNull();
+    const trackId = (insertRes.data as { id: string }).id;
+
+    const audioRes = await audioGet(
+      new NextRequest(`http://localhost:3000/api/audio?trackId=${encodeURIComponent(trackId)}`, {
+        headers: { range: "bytes=0-9" },
+      }),
+    );
+    expect(audioRes.status).toBe(206);
+    expect(Buffer.from(await audioRes.arrayBuffer()).equals(mp3Bytes.subarray(0, 10))).toBe(true);
+  });
+
+  it("POST /api/auth/register-owner routes cleanly in local mode (200 + session cookie on first setup, 409 when already initialized)", async () => {
+    process.env.PONELEPLAY_RUNTIME = "local";
+
+    const firstRes = await registerOwnerPost(
+      new NextRequest("http://localhost:3000/api/auth/register-owner", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          email: "first@localbar.com",
+          password: "password123",
+          venueName: "Primer Bar",
+          slug: "primer-bar",
+          venueType: "party",
+        }),
+      }),
+    );
+    expect(firstRes.status).toBe(200);
+    const firstJson = (await firstRes.json()) as { ok: boolean; slug: string; venueId: string };
+    expect(firstJson.ok).toBe(true);
+    expect(firstJson.slug).toBe("primer-bar");
+    expect(firstRes.headers.get("set-cookie")).toContain(LOCAL_SESSION_COOKIE_NAME);
+
+    // Second registration fails cleanly with 409 instead of calling Supabase auth.admin
+    const secondRes = await registerOwnerPost(
+      new NextRequest("http://localhost:3000/api/auth/register-owner", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          email: "second@localbar.com",
+          password: "password123",
+          venueName: "Segundo Bar",
+          slug: "segundo-bar",
+        }),
+      }),
+    );
+    expect(secondRes.status).toBe(409);
+  });
+
+  it("/api/tv/[slug] and /api/tv/pair emit http LAN URLs, null cloudWsUrl, /panel/login pair QR, and enforce operator auth + maxTvs on confirm", async () => {
+    process.env.PONELEPLAY_RUNTIME = "local";
+    process.env.PORT = "3004";
+    process.env.PONELEPLAY_LAN_PORT = "3004";
+    process.env.PONELEPLAY_LAN_IP = "192.168.1.55";
+
+    const db = getLocalDb();
+    ensureDbSchemaReady(db);
+    initializeTrialIfNeeded(db, getMachineId());
+    registerLocalLicensePolicyHook();
+
+    const setup = await setupInitialOwnerAndVenue(
+      { venueName: "Salon LAN", email: "owner@salonlan.local", password: "password123" },
+      db,
+    );
+    const ownerToken = signSessionToken({
+      userId: setup.userId,
+      venueId: setup.venueId,
+      role: "owner",
+      email: setup.email,
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    });
+    const ownerCookie = `${LOCAL_SESSION_COOKIE_NAME}=${ownerToken}`;
+
+    // 1. /api/tv/[slug] with localhost Host rewrites to http://192.168.1.55:3004 & sets cloudWsUrl: null, lanPort: 3004
+    const feedRes = await tvFeedGet(
+      new NextRequest("http://127.0.0.1:3004/api/tv/salon-lan?internalSync=1", {
+        headers: { host: "127.0.0.1:3004" },
+      }),
+      { params: Promise.resolve({ slug: "salon-lan" }) },
+    );
+    expect(feedRes.status).toBe(200);
+    const feedJson = (await feedRes.json()) as {
+      ok: boolean;
+      clientUrl: string;
+      syncConfig: { cloudWsUrl: string | null; lanPort: number };
+    };
+    expect(feedJson.ok).toBe(true);
+    expect(feedJson.clientUrl).toBe("http://192.168.1.55:3004/p/salon-lan");
+    expect(feedJson.syncConfig).toEqual({ cloudWsUrl: null, lanPort: 3004 });
+
+    // 2. Unassigned /api/tv/pair request returns http://.../panel/login?pair_code=...
+    const reqPairRes = await tvPairPost(
+      new NextRequest("http://localhost:3004/api/tv/pair", {
+        method: "POST",
+        headers: { "content-type": "application/json", host: "localhost:3004" },
+        body: JSON.stringify({ action: "request", slug: "", deviceName: "TV Hall" }),
+      }),
+    );
+    expect(reqPairRes.status).toBe(200);
+    const reqPairJson = (await reqPairRes.json()) as { ok: boolean; code: string; pairUrl: string };
+    expect(reqPairJson.ok).toBe(true);
+    expect(reqPairJson.pairUrl).toBe(
+      `http://192.168.1.55:3004/panel/login?pair_code=${reqPairJson.code}`,
+    );
+
+    // 3. Unauthenticated confirm in local mode fails closed with 401
+    const unauthConfirm = await tvPairPost(
+      new NextRequest("http://127.0.0.1:3004/api/tv/pair", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "confirm", slug: "salon-lan", code: reqPairJson.code }),
+      }),
+    );
+    expect(unauthConfirm.status).toBe(401);
+
+    // 4. First TV confirm succeeds with owner session
+    const okConfirm = await tvPairPost(
+      new NextRequest("http://127.0.0.1:3004/api/tv/pair", {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: ownerCookie },
+        body: JSON.stringify({ action: "confirm", slug: "salon-lan", code: reqPairJson.code }),
+      }),
+    );
+    expect(okConfirm.status).toBe(200);
+
+    // 5. Second TV confirm enforces trial_7d maxTvs = 1 (403 LICENSE_LIMIT_TV)
+    const reqPair2Res = await tvPairPost(
+      new NextRequest("http://192.168.1.55:3004/api/tv/pair", {
+        method: "POST",
+        headers: { "content-type": "application/json", host: "192.168.1.55:3004" },
+        body: JSON.stringify({ action: "request", slug: "salon-lan", deviceName: "TV 2" }),
+      }),
+    );
+    const reqPair2Json = (await reqPair2Res.json()) as { code: string; pairUrl: string };
+    expect(reqPair2Json.pairUrl).toBe(
+      `http://192.168.1.55:3004/panel/salon-lan?pair_code=${reqPair2Json.code}`,
+    );
+
+    const limitConfirm = await tvPairPost(
+      new NextRequest("http://192.168.1.55:3004/api/tv/pair", {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: ownerCookie },
+        body: JSON.stringify({ action: "confirm", slug: "salon-lan", code: reqPair2Json.code }),
+      }),
+    );
+    expect(limitConfirm.status).toBe(403);
+    const limitJson = (await limitConfirm.json()) as { ok: boolean; error: string; code?: string };
+    expect(limitJson.ok).toBe(false);
+    expect(limitJson.code || limitJson.error).toContain("LICENSE_LIMIT_TV");
   });
 });

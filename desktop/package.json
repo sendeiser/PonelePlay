@@ -5,13 +5,14 @@
   "description": "PonelePlay Local Desktop Shell (Electron + Low-RAM Tray + Standalone Local Server)",
   "main": "main.js",
   "scripts": {
+    "build:desktop": "node scripts/prepare-standalone.mjs --build",
     "prepare:standalone": "node scripts/prepare-standalone.mjs",
     "start": "electron .",
     "pack:win": "node scripts/prepare-standalone.mjs && electron-builder --win --dir",
     "dist:win": "node scripts/prepare-standalone.mjs && electron-builder --win nsis"
   },
   "devDependencies": {
-    "electron": "^35.1.5",
+    "electron": "^40.10.6",
     "electron-builder": "^26.0.12"
   },
   "build": {
@@ -45,6 +46,7 @@
     },
     "nsis": {
       "oneClick": false,
+      "perMachine": true,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,

@@ -433,4 +433,26 @@ describe("Task 6: /api/local/backup, runtime-info lanUrl, and Cabina TV_ONLY opt
     expect(shouldMountCabinaYoutubeIframe("TV_ONLY", false)).toBe(true);
     expect(shouldMountCabinaYoutubeIframe("CABINA_ONLY", false)).toBe(true);
   });
+
+  it("closeLocalDb() checkpoints and truncates the WAL file before closing", async () => {
+    const { db, setup } = await seedOwnerAndStaff();
+    for (let i = 0; i < 20; i += 1) {
+      db.prepare("UPDATE venues SET name = ? WHERE id = ?").run(`Bar WAL ${i}`, setup.venueId);
+    }
+
+    const walPath = path.join(tempDir, "poneleplay.db-wal");
+    closeLocalDb();
+
+    // After PRAGMA wal_checkpoint(TRUNCATE) + close, WAL file is either absent or 0 bytes
+    if (fs.existsSync(walPath)) {
+      expect(fs.statSync(walPath).size).toBe(0);
+    }
+
+    // Reopening confirms writes were checkpointed durably into main db file
+    const reopened = getLocalDb();
+    const row = reopened
+      .prepare("SELECT name FROM venues WHERE id = ?")
+      .get(setup.venueId) as { name: string } | undefined;
+    expect(row?.name).toBe("Bar WAL 19");
+  });
 });

@@ -61,6 +61,7 @@ import { ManualPlaybackModal } from "./manual-playback-modal";
 import { TvDevicesManagerModal } from "./tv-devices-manager-modal";
 import { LanSyncModal } from "./lan-sync-modal";
 import { PanelAudioEngine, type PanelAudioEngineRef } from "./panel-audio-engine";
+import { isClientLocalRuntime } from "@/lib/local/client-runtime";
 import {
   acquireSyncClient,
   releaseSyncClient,
@@ -72,6 +73,7 @@ import type { PlaybackAnchor, SyncTrack } from "@/lib/sync/protocol";
 interface PanelPlaybackFooterProps {
   slug: string;
   isSidebarCollapsed?: boolean;
+  isLocal?: boolean;
 }
 
 function formatDuration(seconds: number | null): string {
@@ -90,6 +92,7 @@ function trackAudioKey(t: PlayerTrack | null | undefined): string {
 export function PanelPlaybackFooter({
   slug,
   isSidebarCollapsed = false,
+  isLocal,
 }: PanelPlaybackFooterProps) {
   const [currentTrack, setCurrentTrack] = useState<PlayerTrack | null>(null);
   const [fallbackTracks, setFallbackTracks] = useState<PlayerTrack[]>([]);
@@ -104,10 +107,8 @@ export function PanelPlaybackFooter({
   const [audioRouting, setAudioRouting] = useState<"BOTH" | "CABINA_ONLY" | "TV_ONLY">("CABINA_ONLY");
   const audioRoutingRef = useRef<"BOTH" | "CABINA_ONLY" | "TV_ONLY">("CABINA_ONLY");
   audioRoutingRef.current = audioRouting;
-  const [isLocalRuntimeMode, setIsLocalRuntimeMode] = useState(
-    () =>
-      typeof process !== "undefined" &&
-      process.env?.NEXT_PUBLIC_PONELEPLAY_RUNTIME === "local",
+  const [isLocalRuntimeMode, setIsLocalRuntimeMode] = useState(() =>
+    isLocal !== undefined ? isLocal : isClientLocalRuntime(),
   );
   const [karaokeMode, setKaraokeMode] = useState(false);
   const [karaokeOffsetSec, setKaraokeOffsetSec] = useState(0);
@@ -164,23 +165,14 @@ export function PanelPlaybackFooter({
   );
 
   useEffect(() => {
-    if (isLocalRuntimeMode) return;
-    let active = true;
-    fetch("/api/local/runtime-info", { cache: "no-store" })
-      .then(async (res) => {
-        if (!active || !res.ok) return;
-        const data = (await res.json()) as { ok?: boolean; runtime?: string };
-        if (active && data?.ok && data.runtime === "local") {
-          setIsLocalRuntimeMode(true);
-        }
-      })
-      .catch(() => {
-        // Cloud mode: /api/local/runtime-info returns 404 or is unreachable
-      });
-    return () => {
-      active = false;
-    };
-  }, [isLocalRuntimeMode]);
+    if (isLocal !== undefined) {
+      setIsLocalRuntimeMode(isLocal);
+      return;
+    }
+    if (isClientLocalRuntime()) {
+      setIsLocalRuntimeMode(true);
+    }
+  }, [isLocal]);
 
   // Load venue fallback tracks so cabina and TV always have music playing
   useEffect(() => {

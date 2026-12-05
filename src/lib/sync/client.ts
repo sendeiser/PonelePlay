@@ -16,13 +16,15 @@ import {
 } from "./protocol";
 import { SyncRoomEngine } from "./room-engine";
 import { DirectP2PManager, type DirectP2PStats } from "./webrtc-direct";
+import { getClientLanPort, isClientLocalRuntime } from "@/lib/local/client-runtime";
 
 export type SyncClientTransport = "lan" | "direct" | "cloud" | "connecting" | "offline";
 
 export const SYNC_PREFERENCE_STORAGE_KEY = "poneleplay_sync_mode";
 
 export function getSavedSyncPreferenceMode(): SyncPreferenceMode {
-  if (typeof window === "undefined") return "cloud";
+  const defaultMode: SyncPreferenceMode = isClientLocalRuntime() ? "lan" : "cloud";
+  if (typeof window === "undefined") return defaultMode;
   try {
     const raw = window.localStorage?.getItem(SYNC_PREFERENCE_STORAGE_KEY);
     if (raw === "direct" || raw === "lan" || raw === "cloud") {
@@ -31,7 +33,7 @@ export function getSavedSyncPreferenceMode(): SyncPreferenceMode {
   } catch {
     // Ignore storage access restrictions
   }
-  return "cloud";
+  return defaultMode;
 }
 
 export function setSavedSyncPreferenceMode(mode: SyncPreferenceMode): void {
@@ -82,6 +84,9 @@ export function normalizeSyncWsUrl(raw?: string | null): string {
 }
 
 function getConfiguredCloudWsUrl(runtimeOverride?: string): string {
+  if (isClientLocalRuntime()) {
+    return "";
+  }
   if (runtimeOverride) {
     return normalizeSyncWsUrl(runtimeOverride);
   }
@@ -92,10 +97,36 @@ function getConfiguredCloudWsUrl(runtimeOverride?: string): string {
 }
 
 function getConfiguredLanPort(): number {
+  if (isClientLocalRuntime()) {
+    if (typeof window !== "undefined" && window.location) {
+      const explicitPort = Number(window.location.port);
+      if (Number.isFinite(explicitPort) && explicitPort > 0) {
+        return explicitPort;
+      }
+      return window.location.protocol === "https:" ? 443 : 80;
+    }
+    return getClientLanPort(3000);
+  }
   const raw =
     typeof process !== "undefined" ? process.env?.NEXT_PUBLIC_LAN_HUB_PORT : undefined;
   const parsed = Number(raw || 4321);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 4321;
+}
+
+function getLocalRuntimeWsBaseUrl(): string {
+  const port = getConfiguredLanPort();
+  if (typeof window !== "undefined" && window.location?.hostname) {
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    return `${proto}//${window.location.hostname}:${port}`;
+  }
+  return `ws://127.0.0.1:${port}`;
+}
+
+function getLocalRuntimeHealthUrl(): string {
+  if (typeof window !== "undefined" && window.location?.origin) {
+    return `${window.location.origin}/health`;
+  }
+  return `http://127.0.0.1:${getConfiguredLanPort()}/health`;
 }
 
 function isLocalHttpContext(): boolean {
@@ -196,6 +227,9 @@ export class PoneleSyncClient {
   }
 
   private getEffectivePreferenceMode(): Exclude<SyncPreferenceMode, "auto"> {
+    if (isClientLocalRuntime()) {
+      return this.preferenceMode === "direct" ? "direct" : "lan";
+    }
     if (this.preferenceMode === "direct" || this.preferenceMode === "lan" || this.preferenceMode === "cloud") {
       return this.preferenceMode;
     }
@@ -267,6 +301,9 @@ export class PoneleSyncClient {
   }
 
   hasTargetsConfigured(): boolean {
+    if (isClientLocalRuntime()) {
+      return true;
+    }
     const mode = this.getEffectivePreferenceMode();
     return Boolean(
       getConfiguredCloudWsUrl(this.runtimeCloudWsUrl) ||
@@ -357,11 +394,10 @@ export class PoneleSyncClient {
 
   async probeLocalLanHubOnce(): Promise<boolean> {
     if (typeof fetch !== "function") return false;
-    const lanPort = getConfiguredLanPort();
     const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
     const timeout = ctrl ? setTimeout(() => ctrl.abort(), 900) : null;
     try {
-      const res = await fetch(`http://127.0.0.1:${lanPort}/health`, {
+      const res = await fetch(getLocalRuntimeHealthUrl(), {
         cache: "no-store",
         signal: ctrl?.signal,
       });
@@ -615,6 +651,7 @@ export class PoneleSyncClient {
 
   private buildTargetCandidates(): Array<{ mode: "lan" | "cloud"; url: string }> {
     const candidates: Array<{ mode: "lan" | "cloud"; url: string }> = [];
+    const localRuntime = isClientLocalRuntime();
     const cloudBase = getConfiguredCloudWsUrl(this.runtimeCloudWsUrl);
     const originUrl = typeof window !== "undefined" ? window.location.origin : "";
     const lanPort = getConfiguredLanPort();
@@ -624,6 +661,16 @@ export class PoneleSyncClient {
       clientId: this.clientId,
     });
     if (this.deviceId) qs.set("deviceId", this.deviceId);
+
+    if (localRuntime) {
+      const lanQs = new URLSearchParams(qs);
+      if (originUrl) lanQs.set("originUrl", originUrl);
+      candidates.push({
+        mode: "lan",
+        url: `${getLocalRuntimeWsBaseUrl()}/ws/${encodeURIComponent(this.slug)}?${lanQs.toString()}`,
+      });
+      return candidates;
+    }
 
     // Only attempt localhost LAN Hub on master when LAN mode is explicitly selected
     if (this.role === "master" && prefMode === "lan") {
@@ -1061,13 +1108,12 @@ export class PoneleSyncClient {
 
   private startLanProbeLoop(): void {
     if (this.lanRetryTimer) return;
-    const lanPort = getConfiguredLanPort();
     this.lanRetryTimer = setInterval(async () => {
       if (this.disposed || this.activeTransport === "lan") return;
       const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
       const timeout = ctrl ? setTimeout(() => ctrl.abort(), 900) : null;
       try {
-        const res = await fetch(`http://127.0.0.1:${lanPort}/health`, {
+        const res = await fetch(getLocalRuntimeHealthUrl(), {
           cache: "no-store",
           signal: ctrl?.signal,
         });

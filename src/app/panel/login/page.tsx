@@ -23,6 +23,7 @@ function LocalPanelLoginContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const nextParam = searchParams.get("next");
+  const pairCodeParam = searchParams.get("pair_code");
 
   const [checkingRuntime, setCheckingRuntime] = useState(true);
   const [isLocal, setIsLocal] = useState(false);
@@ -77,7 +78,9 @@ function LocalPanelLoginContent() {
       return nextParam;
     }
     const slug = fallbackSlug || venue?.slug || "mi-local";
-    return `/panel/${slug}`;
+    return pairCodeParam
+      ? `/panel/${slug}?pair_code=${encodeURIComponent(pairCodeParam)}`
+      : `/panel/${slug}`;
   }
 
   async function handleOwnerLogin(e: React.FormEvent) {

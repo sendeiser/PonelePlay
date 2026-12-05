@@ -41,6 +41,7 @@ import app.poneleplay.tv.data.TvLiveDedication
 import app.poneleplay.tv.data.TvTrack
 import app.poneleplay.tv.sync.DiscoveredLanHub
 import app.poneleplay.tv.sync.LanDiscoveryManager
+import app.poneleplay.tv.sync.buildSubnetFallbackPorts
 import app.poneleplay.tv.sync.SyncAnchorData
 import app.poneleplay.tv.sync.SyncClockEstimator
 import app.poneleplay.tv.sync.SyncGoData
@@ -777,7 +778,8 @@ fun NativeTvApp(
                 }
                 val found = lanDiscovery.scanLocalSubnetForLanHub(
                     priorityHosts = priority,
-                    port = cachedLanPort
+                    port = cachedLanPort,
+                    fallbackPorts = buildSubnetFallbackPorts(cachedLanPort)
                 )
                 if (found != null) {
                     val label = "${found.host}:${found.port}"

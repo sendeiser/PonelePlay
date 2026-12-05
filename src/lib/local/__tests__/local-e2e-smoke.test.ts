@@ -25,11 +25,15 @@ import { LOCAL_SESSION_COOKIE_NAME } from "../auth/session";
 import { saveLocalMediaFile } from "../storage/media-store";
 import { GET as audioGet } from "../../../app/api/audio/route";
 import { GET as localBackupGet } from "../../../app/api/local/backup/route";
+import { POST as localUploadPost } from "../../../app/api/local/upload/route";
+import { POST as tvPairPost } from "../../../app/api/tv/pair/route";
+import { uploadMp3Track } from "../../api/catalog";
 
 const SQLITE_MAGIC_BYTES = Buffer.from("SQLite format 3\0", "ascii");
 
 describe("Task 10: Integrated local server E2E smoke flow", () => {
   let tempDir: string;
+  const originalFetch = globalThis.fetch;
 
   const savedEnv = {
     PONELEPLAY_RUNTIME: process.env.PONELEPLAY_RUNTIME,
@@ -47,6 +51,7 @@ describe("Task 10: Integrated local server E2E smoke flow", () => {
   });
 
   afterEach(() => {
+    globalThis.fetch = originalFetch;
     resetLocalLicensePolicyHook();
     closeLocalDb();
 
@@ -285,5 +290,46 @@ describe("Task 10: Integrated local server E2E smoke flow", () => {
     } finally {
       backupDb.close();
     }
+
+    // 10. Confirm uploadMp3Track end-to-end via browser-adapter -> /api/local/upload -> /api/audio
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const urlStr = typeof input === "string" ? input : input.toString();
+      const absUrl = urlStr.startsWith("http") ? urlStr : `http://localhost:3000${urlStr}`;
+      const headers = new Headers(init?.headers);
+      headers.set("cookie", ownerCookie);
+      const nextReq = new NextRequest(absUrl, {
+        method: init?.method || "GET",
+        headers,
+        body: init?.body,
+      });
+      if (absUrl.includes("/api/local/upload")) {
+        return localUploadPost(nextReq);
+      }
+      if (absUrl.includes("/api/local/query")) {
+        const { POST: localQueryPost } = await import("../../../app/api/local/query/route");
+        return localQueryPost(nextReq);
+      }
+      if (absUrl.includes("/api/tv/pair")) {
+        return tvPairPost(nextReq);
+      }
+      return new Response("Not Found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const uploadedFile = new File([mp3Payload], "cumbia-smoke.mp3", { type: "audio/mpeg" });
+    const uploadedTrack = await uploadMp3Track(setup.venueId, uploadedFile, {
+      title: "Subida E2E",
+      artist: "Banda Local",
+      durationSeconds: 180,
+    });
+    expect(uploadedTrack.storagePath).toMatch(/^tracks\/.+\.mp3$/);
+
+    const uploadedAudioRes = await audioGet(
+      new NextRequest(
+        `http://localhost:3000/api/audio?trackId=${encodeURIComponent(uploadedTrack.id)}`,
+        { headers: { range: "bytes=0-15" } },
+      ),
+    );
+    expect(uploadedAudioRes.status).toBe(206);
+    expect(Buffer.from(await uploadedAudioRes.arrayBuffer()).equals(mp3Payload.subarray(0, 16))).toBe(true);
   });
 });

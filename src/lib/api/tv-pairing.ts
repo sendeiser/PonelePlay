@@ -100,6 +100,27 @@ export async function requestTvPairingCode(
   throw new Error("Error al solicitar código de vinculación");
 }
 
+const NON_FALLBACK_PAIRING_ERROR_CODES = new Set([
+  "LICENSE_LIMIT_TV",
+  "CLOCK_ROLLBACK_DETECTED",
+  "LICENSE_EXPIRED",
+  "LICENSE_INVALID",
+  "401",
+  "403",
+  "42501",
+]);
+
+function isNonFallbackPairingError(code?: string | null, message?: string | null): boolean {
+  const cleanCode = (code || "").trim();
+  const cleanMsg = (message || "").trim();
+  return (
+    NON_FALLBACK_PAIRING_ERROR_CODES.has(cleanCode) ||
+    NON_FALLBACK_PAIRING_ERROR_CODES.has(cleanMsg) ||
+    cleanMsg.includes("Authentication required") ||
+    cleanMsg.includes("Owner permission required")
+  );
+}
+
 export async function confirmTvPairingCode(
   slug: string,
   code: string,
@@ -107,6 +128,7 @@ export async function confirmTvPairingCode(
 ): Promise<TvPairingConfirmResponse> {
   const supabase = createBrowserSupabase();
   let confirmed: TvPairingConfirmResponse | null = null;
+  let nonFallbackError: Error | null = null;
 
   try {
     const { data, error } = await supabase.rpc("confirm_tv_pairing_code" as never, {
@@ -115,14 +137,25 @@ export async function confirmTvPairingCode(
       p_device_name: deviceName || null,
     } as never);
 
-    if (!error && data) {
-      const res = data as TvPairingConfirmResponse;
+    if (error) {
+      const errCode = (error as { code?: string }).code;
+      if (isNonFallbackPairingError(errCode, error.message)) {
+        nonFallbackError = new Error(error.message || errCode || "LICENSE_LIMIT_TV");
+      }
+    } else if (data) {
+      const res = data as TvPairingConfirmResponse & { code?: string };
       if (res.ok) {
         confirmed = res;
+      } else if (isNonFallbackPairingError(res.code, res.error)) {
+        nonFallbackError = new Error(res.error || res.code || "LICENSE_LIMIT_TV");
       }
     }
   } catch {
     // Fallback to /api/tv/pair for zero-state unassigned PINs
+  }
+
+  if (nonFallbackError) {
+    throw nonFallbackError;
   }
 
   if (!confirmed) {

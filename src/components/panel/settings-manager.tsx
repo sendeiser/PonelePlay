@@ -22,12 +22,14 @@ import {
 import { PrintQrModal } from "./print-qr-modal";
 import { LanQrCard } from "@/components/local/LanQrCard";
 import { BackupManagerCard } from "@/components/local/BackupManagerCard";
+import { isClientLocalRuntime } from "@/lib/local/client-runtime";
 
 interface SettingsManagerProps {
   slug: string;
+  isLocal?: boolean;
 }
 
-export function SettingsManager({ slug }: SettingsManagerProps) {
+export function SettingsManager({ slug, isLocal }: SettingsManagerProps) {
   const [venueId, setVenueId] = useState<string | null>(null);
   const [venueName, setVenueName] = useState("");
   const [accentColor, setAccentColor] = useState("#8083ff");
@@ -53,10 +55,8 @@ export function SettingsManager({ slug }: SettingsManagerProps) {
   const [error, setError] = useState<string | null>(null);
 
   const [origin, setOrigin] = useState("https://poneleplay.app");
-  const [isLocalRuntime, setIsLocalRuntime] = useState(
-    () =>
-      typeof process !== "undefined" &&
-      process.env?.NEXT_PUBLIC_PONELEPLAY_RUNTIME === "local",
+  const [isLocalRuntime, setIsLocalRuntime] = useState(() =>
+    isLocal !== undefined ? isLocal : isClientLocalRuntime(),
   );
   const [localLanUrl, setLocalLanUrl] = useState<string | null>(null);
 
@@ -67,6 +67,7 @@ export function SettingsManager({ slug }: SettingsManagerProps) {
   }, []);
 
   useEffect(() => {
+    if (!isLocalRuntime) return;
     let active = true;
     fetch("/api/local/runtime-info", { cache: "no-store" })
       .then(async (res) => {
@@ -84,12 +85,12 @@ export function SettingsManager({ slug }: SettingsManagerProps) {
         }
       })
       .catch(() => {
-        // Cloud mode: /api/local/runtime-info returns 404 or is unreachable
+        // Non-blocking fallback
       });
     return () => {
       active = false;
     };
-  }, []);
+  }, [isLocalRuntime]);
 
   const clientUrl = venueQrUrl(origin, slug);
 

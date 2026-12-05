@@ -181,8 +181,8 @@ export async function uploadMp3Track(
 
   const supabase = createBrowserSupabase();
 
-  // Upload to Supabase Storage bucket 'track-audio'
-  const { error: uploadError } = await supabase.storage
+  // Upload to Supabase Storage bucket 'track-audio' (or /api/local/upload in local mode)
+  const { data: uploadData, error: uploadError } = await supabase.storage
     .from("track-audio")
     .upload(storagePath, file, {
       upsert: false,
@@ -194,6 +194,12 @@ export async function uploadMp3Track(
     throw new Error(`Error al subir archivo: ${uploadError.message}`);
   }
 
+  const finalStoragePath =
+    uploadData && typeof (uploadData as { path?: unknown }).path === "string" &&
+    (uploadData as { path: string }).path
+      ? (uploadData as { path: string }).path
+      : storagePath;
+
   const { data, error } = await supabase
     .from("tracks")
     .insert({
@@ -202,7 +208,7 @@ export async function uploadMp3Track(
       title: metadata.title.trim(),
       artist: metadata.artist.trim(),
       duration_seconds: metadata.durationSeconds ?? 180,
-      storage_path: storagePath,
+      storage_path: finalStoragePath,
       is_explicit: metadata.isExplicit ?? false,
       dedupe_key: dedupeKey,
       status: "active",
@@ -224,7 +230,7 @@ export async function uploadMp3Track(
     artist: String(row.artist || ""),
     durationSeconds:
       row.duration_seconds !== null ? Number(row.duration_seconds) : null,
-    storagePath,
+    storagePath: finalStoragePath,
     isExplicit: Boolean(row.is_explicit),
     status: "active",
   };

@@ -1,8 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createHash, randomBytes } from "crypto";
 import { createAdminSupabase } from "@/lib/api/supabase/admin";
+import { isLocalRuntime } from "@/lib/local/runtime";
+import { resolveRequestOriginForQr } from "@/lib/local/network/lan-origin";
+import { getLocalDb } from "@/lib/local/db/connection";
+import { ensureDbSchemaReady } from "@/lib/local/db/rpc-schema";
+import { executeLocalRpc } from "@/lib/local/db/rpcs";
+import { getLocalSessionFromRequest } from "@/lib/local/auth/session";
+import { resolveActiveSessionUser } from "@/lib/local/auth/local-auth-service";
 
 export const dynamic = "force-dynamic";
+
+const LICENSE_POLICY_CODES = new Set([
+  "LICENSE_LIMIT_TV",
+  "CLOCK_ROLLBACK_DETECTED",
+  "LICENSE_EXPIRED",
+  "LICENSE_INVALID",
+]);
 
 export async function POST(req: NextRequest) {
   try {
@@ -42,11 +56,12 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ ok: false, error: insertErr.message }, { status: 500 });
       }
 
-      const host = req.headers.get("host") || "poneleplay.netlify.app";
-      const proto = req.headers.get("x-forwarded-proto") || "https";
+      const { proto, host, isLocal } = resolveRequestOriginForQr(req);
       const pairUrl = rawSlug
         ? `${proto}://${host}/panel/${rawSlug}?pair_code=${code}`
-        : `${proto}://${host}/login?pair_code=${code}`;
+        : isLocal
+          ? `${proto}://${host}/panel/login?pair_code=${code}`
+          : `${proto}://${host}/login?pair_code=${code}`;
 
       return NextResponse.json({
         ok: true,
@@ -64,6 +79,89 @@ export async function POST(req: NextRequest) {
           { ok: false, error: "Ingresá el código de 6 dígitos que aparece en la TV." },
           { status: 400 },
         );
+      }
+
+      if (isLocalRuntime()) {
+        const db = getLocalDb();
+        ensureDbSchemaReady(db);
+        const sessionPayload = getLocalSessionFromRequest(req);
+        const activeUser = sessionPayload ? resolveActiveSessionUser(sessionPayload, db) : null;
+        if (!sessionPayload || !activeUser) {
+          return NextResponse.json(
+            { ok: false, error: "Autenticación requerida para vincular TV." },
+            { status: 401 },
+          );
+        }
+
+        if (activeUser.venueSlug && activeUser.venueSlug !== rawSlug) {
+          return NextResponse.json(
+            { ok: false, error: "No tenés permiso sobre este local." },
+            { status: 403 },
+          );
+        }
+
+        const venueRow = db
+          .prepare("SELECT id, name, slug, owner_id FROM venues WHERE slug = ? LIMIT 1")
+          .get(rawSlug) as
+          | { id: string; name: string; slug: string; owner_id: string }
+          | undefined;
+
+        if (!venueRow?.id) {
+          return NextResponse.json(
+            { ok: false, error: "No se encontró la cuenta o cabina seleccionada." },
+            { status: 404 },
+          );
+        }
+
+        const requestedDeviceName =
+          typeof body?.deviceName === "string" && body.deviceName.trim()
+            ? body.deviceName.trim()
+            : null;
+        const rpcRes = executeLocalRpc(
+          db,
+          "confirm_tv_pairing_code",
+          {
+            p_venue_slug: rawSlug,
+            p_code: code,
+            p_device_name: requestedDeviceName,
+          },
+          {
+            ownerId: activeUser.role === "owner" ? activeUser.id : venueRow.owner_id,
+          },
+        );
+
+        if (rpcRes.error) {
+          const errCode = rpcRes.error.code || "RPC_ERROR";
+          const status = LICENSE_POLICY_CODES.has(errCode) ? 403 : 400;
+          return NextResponse.json(
+            { ok: false, error: rpcRes.error.message, code: errCode },
+            { status },
+          );
+        }
+
+        const rpcData = (rpcRes.data ?? {}) as {
+          ok?: boolean;
+          error?: string;
+          deviceId?: string;
+          name?: string;
+          token?: string;
+        };
+
+        if (!rpcData.ok || !rpcData.deviceId || !rpcData.token) {
+          return NextResponse.json(
+            { ok: false, error: rpcData.error || "Código inválido o vencido." },
+            { status: 400 },
+          );
+        }
+
+        return NextResponse.json({
+          ok: true,
+          slug: venueRow.slug,
+          venueName: venueRow.name,
+          deviceId: rpcData.deviceId,
+          name: rpcData.name || "TV Salón Principal",
+          token: rpcData.token,
+        });
       }
 
       const { data: venue } = await admin

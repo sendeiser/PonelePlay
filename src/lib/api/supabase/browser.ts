@@ -1,6 +1,7 @@
 import { createBrowserClient } from "@supabase/ssr";
 import type { Database } from "../../database.types";
 import { createLocalBrowserClient } from "@/lib/local/db/browser-adapter";
+import { isClientLocalRuntime } from "@/lib/local/client-runtime";
 
 const DEFAULT_SUPABASE_URL = "https://kbeljbnrnyxfjwmdpaew.supabase.co";
 const DEFAULT_SUPABASE_ANON_KEY =
@@ -9,15 +10,8 @@ const DEFAULT_SUPABASE_ANON_KEY =
 let cachedClient: ReturnType<typeof createBrowserClient<Database>> | null = null;
 let cachedLocalClient: ReturnType<typeof createLocalBrowserClient> | null = null;
 
-function isBrowserLocalRuntime(): boolean {
-  if (
-    typeof process !== "undefined" &&
-    process.env &&
-    process.env.PONELEPLAY_RUNTIME !== undefined
-  ) {
-    return process.env.PONELEPLAY_RUNTIME === "local";
-  }
-  return process.env.NEXT_PUBLIC_PONELEPLAY_RUNTIME === "local";
+export function isBrowserLocalRuntime(): boolean {
+  return isClientLocalRuntime();
 }
 
 export function createBrowserSupabase() {

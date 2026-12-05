@@ -370,6 +370,52 @@ describe("Task 8 UI: FirstRunWizardModal, LicenseBanner, /panel/login & PanelShe
     expect(screen.getByText("Cloud Panel Content")).toBeInTheDocument();
     await new Promise((r) => setTimeout(r, 20));
     expect(fetchMock).not.toHaveBeenCalled();
+
+    // Also detects server-injected window.__PONELEPLAY_RUNTIME__ === "local" without explicit isLocal prop
+    cleanup();
+    (globalThis as { __PONELEPLAY_RUNTIME__?: unknown }).__PONELEPLAY_RUNTIME__ = "local";
+    try {
+      const localFetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/api/local/runtime-info")) {
+          return {
+            ok: true,
+            json: async () => ({ ok: true, runtime: "local", setupCompleted: true, venue: { id: "v", name: "B", slug: "mi-bar" } }),
+          } as Response;
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            machineId: "a".repeat(64),
+            license: {
+              valid: true,
+              status: "trial",
+              plan: "trial_7d",
+              code: null,
+              machineId: "a".repeat(64),
+              maxTvs: 1,
+              maxGuests: 15,
+              clockRollbackDetected: false,
+              daysRemaining: 7,
+            },
+          }),
+        } as Response;
+      });
+      globalThis.fetch = localFetch as unknown as typeof fetch;
+
+      render(
+        <PanelShell slug="mi-bar" role="owner">
+          <div>Injected Local Panel</div>
+        </PanelShell>,
+      );
+
+      await waitFor(() => {
+        expect(localFetch).toHaveBeenCalledWith("/api/local/runtime-info", { cache: "no-store" });
+      });
+    } finally {
+      delete (globalThis as { __PONELEPLAY_RUNTIME__?: unknown }).__PONELEPLAY_RUNTIME__;
+    }
   });
 
   it("PanelShell in local mode mounts LicenseBanner and opens FirstRunWizardModal when setupCompleted=false", async () => {

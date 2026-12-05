@@ -60,6 +60,23 @@ function resolveAppServerRoot(options = {}) {
 }
 
 /**
+ * Returns true when the given Node.js version requires `--experimental-sqlite`
+ * to import the built-in `node:sqlite` module (e.g. Electron 35's Node 22.14.x).
+ */
+function needsExperimentalSqliteFlag(nodeVersion = process.versions?.node) {
+  if (typeof nodeVersion !== "string" || !nodeVersion.trim()) {
+    return false;
+  }
+  const parts = nodeVersion.trim().replace(/^v/i, "").split(".");
+  const major = Number(parts[0]);
+  const minor = Number(parts[1] ?? 0);
+  if (!Number.isFinite(major) || !Number.isFinite(minor)) {
+    return false;
+  }
+  return (major === 22 && minor < 18) || (major === 23 && minor < 4);
+}
+
+/**
  * Builds the `child_process.spawn` specification for the local server child.
  */
 function buildLocalServerSpawnSpec({
@@ -69,9 +86,14 @@ function buildLocalServerSpawnSpec({
   baseEnv = process.env,
   port,
   nodeEnv,
+  nodeVersion = process.versions?.node,
 }) {
   const entryScript = path.join(serverRoot, "server", "local-server.mjs");
-  const args = [entryScript, `--data-dir=${dataDir}`];
+  const args = [];
+  if (needsExperimentalSqliteFlag(nodeVersion)) {
+    args.push("--experimental-sqlite");
+  }
+  args.push(entryScript, `--data-dir=${dataDir}`);
   if (port !== undefined && port !== null) {
     args.push(`--port=${port}`);
   }
@@ -139,7 +161,8 @@ async function probeRuntimeInfo(port, host = "127.0.0.1", fetchImpl = globalThis
 
 /**
  * Polls `/api/local/runtime-info` on the discovered port (or default `3000..3010`)
- * until the local server responds as ready or the timeout expires.
+ * until the local server responds as ready, aborts immediately if the child exits
+ * prematurely or `shouldAbort()` returns truthy, or throws when `timeoutMs` expires.
  */
 async function waitForLocalServerReady(options = {}) {
   const host = options.host || "127.0.0.1";
@@ -150,30 +173,95 @@ async function waitForLocalServerReady(options = {}) {
   const intervalMs = options.intervalMs ?? 200;
   const fetchImpl = options.fetchImpl || globalThis.fetch;
   const getDiscoveredPort = options.getDiscoveredPort;
+  const shouldAbort = options.shouldAbort;
+  const child = options.child;
   const deadline = Date.now() + timeoutMs;
 
-  while (Date.now() <= deadline) {
-    const discovered = typeof getDiscoveredPort === "function" ? getDiscoveredPort() : null;
-    const candidates = discovered
-      ? [discovered, ...ports.filter((p) => p !== discovered)]
-      : ports;
+  let childExitError = null;
+  let wakeEarly = null;
 
-    for (const port of candidates) {
-      const info = await probeRuntimeInfo(port, host, fetchImpl);
-      if (info) {
-        const activePort = Number(info.port) || port;
-        return {
-          port: activePort,
-          url: `http://${host}:${activePort}`,
-          info,
-        };
-      }
+  const toAbortError = (reason) => {
+    if (reason instanceof Error) return reason;
+    return new Error(
+      typeof reason === "string" && reason.trim()
+        ? reason
+        : "Aborted waiting for PonelePlay local server",
+    );
+  };
+
+  const onChildExit = (code, signal) => {
+    childExitError = new Error(
+      `PonelePlay local server exited prematurely (code=${code ?? "null"}, signal=${signal ?? "none"})`,
+    );
+    if (typeof wakeEarly === "function") {
+      const wake = wakeEarly;
+      wakeEarly = null;
+      wake();
     }
+  };
 
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  if (child && typeof child.once === "function") {
+    if (child.exitCode !== null && child.exitCode !== undefined) {
+      onChildExit(child.exitCode, null);
+    } else {
+      child.once("exit", onChildExit);
+    }
   }
 
-  throw new Error(`Timed out waiting for PonelePlay local server after ${timeoutMs}ms`);
+  const checkAbort = () => {
+    if (childExitError) {
+      throw childExitError;
+    }
+    if (typeof shouldAbort === "function") {
+      const reason = shouldAbort();
+      if (reason) {
+        throw toAbortError(reason);
+      }
+    }
+  };
+
+  try {
+    while (Date.now() <= deadline) {
+      checkAbort();
+
+      const discovered = typeof getDiscoveredPort === "function" ? getDiscoveredPort() : null;
+      const candidates = discovered
+        ? [discovered, ...ports.filter((p) => p !== discovered)]
+        : ports;
+
+      for (const port of candidates) {
+        checkAbort();
+        const info = await probeRuntimeInfo(port, host, fetchImpl);
+        if (info) {
+          const activePort = Number(info.port) || port;
+          return {
+            port: activePort,
+            url: `http://${host}:${activePort}`,
+            info,
+          };
+        }
+      }
+
+      checkAbort();
+      await new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          wakeEarly = null;
+          resolve();
+        }, intervalMs);
+        wakeEarly = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+      });
+    }
+
+    throw new Error(`Timed out waiting for PonelePlay local server after ${timeoutMs}ms`);
+  } finally {
+    wakeEarly = null;
+    if (child && typeof child.removeListener === "function") {
+      child.removeListener("exit", onChildExit);
+    }
+  }
 }
 
 /**
@@ -367,6 +455,7 @@ function createWindowLifecycleController({ createWindow, destroyWindow }) {
 
 module.exports = {
   DEFAULT_PORTS,
+  needsExperimentalSqliteFlag,
   buildLocalServerEnv,
   resolveAppServerRoot,
   buildLocalServerSpawnSpec,

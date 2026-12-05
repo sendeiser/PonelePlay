@@ -324,4 +324,25 @@ describe("PanelPlaybackFooter with Expandable Queue Drawer", () => {
       expect(screen.queryByTitle(/Atrasar letra 0\.5s/i)).not.toBeInTheDocument();
     });
   });
+
+  it("does not fetch /api/local/runtime-info in Cloud mode (zero 404 noise)", async () => {
+    mockFetchNight.mockResolvedValue(activeNightState);
+    mockFetchPlayback.mockResolvedValue(defaultPlayback);
+    const fetchSpy = vi.fn().mockResolvedValue(new Response(null, { status: 404 }));
+    vi.stubGlobal("fetch", fetchSpy);
+
+    try {
+      render(<PanelPlaybackFooter slug="billar-aurora" />);
+      await waitFor(() => {
+        expect(screen.getByTitle("Abrir cola y gestión de temas")).toBeInTheDocument();
+      });
+
+      const runtimeInfoCalls = fetchSpy.mock.calls.filter((args) =>
+        String(args[0]).includes("/api/local/runtime-info"),
+      );
+      expect(runtimeInfoCalls).toHaveLength(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

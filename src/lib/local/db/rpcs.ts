@@ -2719,11 +2719,14 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
       const pair = db
         .prepare(
           `SELECT * FROM tv_pairing_codes
-           WHERE venue_slug = ? AND code = ? AND paired = 0 AND expires_at > ?
-           ORDER BY created_at DESC
+           WHERE (venue_slug = ? OR venue_slug = '__unassigned__')
+             AND code = ?
+             AND paired = 0
+             AND expires_at > ?
+           ORDER BY CASE WHEN venue_slug = ? THEN 0 ELSE 1 END, created_at DESC
            LIMIT 1`,
         )
-        .get(venueSlug, code, ts) as
+        .get(venueSlug, code, ts, venueSlug) as
         | { id: string; device_name: string; raw_token: string }
         | undefined;
 
@@ -2742,8 +2745,8 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
       ).run(deviceId, venue.id, finalName, tokenHash, context?.ownerId ?? venue.owner_id, ts, ts);
 
       db.prepare(
-        "UPDATE tv_pairing_codes SET paired = 1, paired_device_id = ?, device_name = ? WHERE id = ?",
-      ).run(deviceId, finalName, pair.id);
+        "UPDATE tv_pairing_codes SET paired = 1, venue_slug = ?, paired_device_id = ?, device_name = ? WHERE id = ?",
+      ).run(venue.slug, deviceId, finalName, pair.id);
 
       return {
         ok: true,

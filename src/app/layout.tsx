@@ -3,7 +3,10 @@ import type { Metadata, Viewport } from "next";
 import { DM_Sans, Outfit, Space_Mono } from "next/font/google";
 import { PwaProvider } from "@/components/pwa-provider";
 import { ThemeProvider } from "@/components/theme-provider";
+import { isLocalRuntime } from "@/lib/local/runtime";
 import "./globals.css";
+
+export const dynamic = "force-dynamic";
 
 const outfit = Outfit({
   subsets: ["latin"],
@@ -66,6 +69,13 @@ export default function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  const isLocal = isLocalRuntime();
+  const lanPort =
+    Number(process.env.PONELEPLAY_LAN_PORT || process.env.PORT || 3000) || 3000;
+  const localRuntimeInitScript = isLocal
+    ? `window.__PONELEPLAY_RUNTIME__="local";window.__PONELEPLAY_LAN_PORT__=${lanPort};`
+    : null;
+
   return (
     <html
       lang="es"
@@ -74,6 +84,9 @@ export default function RootLayout({
       suppressHydrationWarning
     >
       <head>
+        {localRuntimeInitScript ? (
+          <script dangerouslySetInnerHTML={{ __html: localRuntimeInitScript }} />
+        ) : null}
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
         <link rel="manifest" href="/manifest.json" />
         <link

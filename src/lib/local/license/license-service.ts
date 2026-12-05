@@ -487,6 +487,36 @@ function assertActiveLicense(db: DatabaseSync): LicenseStatus {
   return status;
 }
 
+function resolveLicenseForOpenNightGuestJoin(
+  db: DatabaseSync,
+  nightSessionId: string,
+): LicenseStatus {
+  // Always enforces clock rollback and verifies license signature/machine binding first
+  const status = getCurrentLicenseStatus(db, getMachineId());
+  if (status.status === "expired") {
+    const night = db
+      .prepare("SELECT status FROM night_sessions WHERE id = ? LIMIT 1")
+      .get(nightSessionId) as { status?: string } | undefined;
+    if (night?.status === "open") {
+      // Spec §3 mid-night grace: allow guests to join an already-open night_session up to maxGuests
+      return status;
+    }
+    throw new LicenseError(
+      "LICENSE_EXPIRED",
+      "Tu licencia o período de prueba de 7 días ha expirado.",
+      403,
+    );
+  }
+  if (!status.valid) {
+    throw new LicenseError(
+      (status.code as LicenseErrorCode) || "LICENSE_INVALID",
+      "La licencia actual no es válida para este equipo.",
+      403,
+    );
+  }
+  return status;
+}
+
 /**
  * Builds the Task 7 license policy hook consumed by `src/lib/local/db/rpcs.ts`.
  */
@@ -514,7 +544,7 @@ export function createLocalLicensePolicyHook(): LocalLicensePolicy {
     },
 
     assertCanJoinGuest(db: DatabaseSync, nightSessionId: string, participantKey: string) {
-      const status = assertActiveLicense(db);
+      const status = resolveLicenseForOpenNightGuestJoin(db, nightSessionId);
       const existing = db
         .prepare(
           "SELECT id FROM participants WHERE night_session_id = ? AND auth_user_id = ? LIMIT 1",

@@ -47,3 +47,7 @@ android-tv/app/build/
 android-tv/local.properties
 .vscode/
 .wrangler/
+
+# Desktop packaged outputs
+desktop/resources/
+desktop/dist/

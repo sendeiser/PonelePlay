@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import type { PlayerTrack } from "@/lib/api/player";
+import { isClientLocalRuntime } from "@/lib/local/client-runtime";
 import type { YTPlayerInstance } from "@/types/youtube";
 import { loadYoutubeIframeApi } from "@/components/player/youtube-engine";
 import { resolveVideoId } from "@/components/player/iframe-engine";
@@ -73,10 +74,7 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
     },
     ref,
   ) {
-    const effectiveIsLocal =
-      isLocalRuntime ??
-      (typeof process !== "undefined" &&
-        process.env?.NEXT_PUBLIC_PONELEPLAY_RUNTIME === "local");
+    const effectiveIsLocal = isLocalRuntime ?? isClientLocalRuntime();
     const shouldMountYoutube = shouldMountCabinaYoutubeIframe(
       audioRouting,
       effectiveIsLocal,

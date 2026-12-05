@@ -1,10 +1,10 @@
-import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import { createRequire } from "node:module";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { Bonjour } from "bonjour-service";
 import { WebSocket, WebSocketServer } from "ws";
@@ -12,6 +12,9 @@ import { getSessionSecret } from "../auth/session";
 import { rotateStartupBackups } from "../db/backup";
 import { closeLocalDb, getLocalDb } from "../db/connection";
 import { ensureDbSchemaReady } from "../db/rpc-schema";
+import { registerLocalLicensePolicyHook } from "../db/rpcs";
+import { initializeTrialIfNeeded } from "../license/license-service";
+import { getMachineId } from "../license/machine-id";
 import { getLocalDataDir } from "../runtime";
 import type {
   SyncInboundMessage,
@@ -19,6 +22,10 @@ import type {
   SyncRole,
 } from "../../sync/protocol";
 import { SyncRoomEngine } from "../../sync/room-engine";
+import type {
+  CloudRoomNotifyOptions,
+  LocalSyncNotifier,
+} from "../../sync/server-notify";
 
 const VIRTUAL_IFACE_PATTERN =
   /(vethernet|wsl|docker|virtualbox|vmware|vbox|hyper-v|loopback|teredo|isatap|tailscale|zerotier|radmin|hamachi|wireguard|openvpn|wintun|npcap|\bvpn\b|\btun\d*\b|\btap\d*\b)/i;
@@ -26,7 +33,6 @@ const VIRTUAL_IFACE_PATTERN =
 const DEFAULT_START_PORT = 3000;
 const DEFAULT_END_PORT = 3010;
 const DEFAULT_HOST = "0.0.0.0";
-const TRIAL_DURATION_MS = 14 * 24 * 60 * 60 * 1000;
 
 export interface BonjourServiceHandle {
   stop?: (cb?: () => void) => void;
@@ -294,23 +300,118 @@ function readPackageVersion(projectRoot: string): string {
   return "0.1.0";
 }
 
-function ensureTrialLicenseSeeded(dataDir: string): void {
-  const db = getLocalDb();
-  ensureDbSchemaReady(db);
+function removeDbSidecars(dbPath: string): void {
+  for (const suffix of ["-wal", "-shm"]) {
+    try {
+      fs.rmSync(`${dbPath}${suffix}`, { force: true });
+    } catch {
+      // Ignore missing sidecar
+    }
+  }
+}
 
-  const nowMs = Date.now();
-  const machineId = crypto
-    .createHash("sha256")
-    .update(`${os.hostname()}|${os.platform()}|${os.arch()}|${dataDir}`)
-    .digest("hex")
-    .slice(0, 32);
+function checkSqliteIntegrity(db: DatabaseSync): boolean {
+  try {
+    const row = db.prepare("PRAGMA integrity_check(1)").get() as
+      | { integrity_check?: string }
+      | undefined;
+    return row?.integrity_check === "ok";
+  } catch {
+    return false;
+  }
+}
 
-  db.prepare(
-    `INSERT OR IGNORE INTO local_license_state (
-       id, plan, license_key, machine_id, max_tvs, max_guests,
-       activated_at, expires_at, last_seen_at, clock_rollback_detected
-     ) VALUES (1, 'trial', NULL, ?, 1, 15, ?, ?, ?, 0)`,
-  ).run(machineId, nowMs, nowMs + TRIAL_DURATION_MS, nowMs);
+function isValidSqliteBackupFile(candidatePath: string): boolean {
+  let probeDb: DatabaseSync | null = null;
+  try {
+    probeDb = new DatabaseSync(candidatePath, { readOnly: true, timeout: 1500 });
+    return checkSqliteIntegrity(probeDb);
+  } catch {
+    return false;
+  } finally {
+    if (probeDb?.isOpen) {
+      try {
+        probeDb.close();
+      } catch {
+        // Ignore close error on probe DB
+      }
+    }
+  }
+}
+
+/**
+ * Opens `<dataDir>/poneleplay.db` and runs `PRAGMA integrity_check(1)`.
+ * If the database fails integrity verification (or fails to open), quarantines it to
+ * `poneleplay.db.corrupt-<timestamp>`, restores the newest valid backup from
+ * `<dataDir>/backups/` if available, and reopens cleanly.
+ */
+export async function openAndVerifyLocalDb(dataDir: string): Promise<DatabaseSync> {
+  const resolvedDir = path.resolve(dataDir);
+  fs.mkdirSync(resolvedDir, { recursive: true });
+  const dbPath = path.join(resolvedDir, "poneleplay.db");
+
+  try {
+    const db = getLocalDb(dbPath);
+    if (checkSqliteIntegrity(db)) {
+      return db;
+    }
+  } catch {
+    // Fall through to quarantine & backup restore
+  }
+
+  closeLocalDb();
+
+  if (fs.existsSync(dbPath)) {
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const corruptPath = path.join(resolvedDir, `poneleplay.db.corrupt-${stamp}`);
+    try {
+      fs.renameSync(dbPath, corruptPath);
+    } catch {
+      fs.copyFileSync(dbPath, corruptPath);
+      fs.rmSync(dbPath, { force: true });
+    }
+  }
+  removeDbSidecars(dbPath);
+
+  const backupsDir = path.join(resolvedDir, "backups");
+  if (fs.existsSync(backupsDir)) {
+    const candidates = fs
+      .readdirSync(backupsDir, { withFileTypes: true })
+      .filter(
+        (entry) =>
+          entry.isFile() &&
+          !entry.name.endsWith(".tmp") &&
+          (entry.name.endsWith(".sqlite") || entry.name.endsWith(".db")),
+      )
+      .map((entry) => {
+        const fullPath = path.join(backupsDir, entry.name);
+        return {
+          name: entry.name,
+          fullPath,
+          mtimeMs: fs.statSync(fullPath).mtimeMs,
+        };
+      })
+      .sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
+
+    for (const candidate of candidates) {
+      if (!isValidSqliteBackupFile(candidate.fullPath)) {
+        continue;
+      }
+      const tmpRestorePath = path.join(
+        resolvedDir,
+        `.restore-${process.pid}-${Date.now()}.db.tmp`,
+      );
+      try {
+        fs.copyFileSync(candidate.fullPath, tmpRestorePath);
+        fs.renameSync(tmpRestorePath, dbPath);
+        break;
+      } catch {
+        fs.rmSync(tmpRestorePath, { force: true });
+      }
+    }
+  }
+
+  return getLocalDb(dbPath);
 }
 
 function normalizeRole(raw: string | null): SyncRole {
@@ -748,9 +849,34 @@ function createRoomCoordinator(options: {
     rooms.clear();
   };
 
+  const notifyRoom: LocalSyncNotifier = (
+    slug: string,
+    notifyOptions: CloudRoomNotifyOptions = {},
+  ) => {
+    const room = rooms.get(slug);
+    if (!room) return;
+    const nowMs = Date.now();
+    if (notifyOptions.partyEvent) {
+      broadcastRoom(room, [
+        {
+          type: "party:event",
+          payload: notifyOptions.partyEvent,
+          serverNowMs: nowMs,
+        },
+      ]);
+    }
+    if (notifyOptions.tvFeed) {
+      const snapshotMsg = room.engine.mergeExternalTvFeed(notifyOptions.tvFeed, nowMs);
+      broadcastRoom(room, [snapshotMsg]);
+    } else if (notifyOptions.refreshFromOrigin !== false) {
+      void hydrateRoomFromLocalApi(room, true);
+    }
+  };
+
   return {
     handleWsConnection,
     getRoomSummaries,
+    notifyRoom,
     closeAllRooms,
   };
 }
@@ -920,10 +1046,11 @@ export async function startLocalServer(
   // Preload/generate HMAC session secret before Next.js Edge middleware boots
   getSessionSecret();
 
-  const db = getLocalDb();
+  const db = await openAndVerifyLocalDb(dataDir);
   ensureDbSchemaReady(db);
   await rotateStartupBackups(dataDir, db, 5);
-  ensureTrialLicenseSeeded(dataDir);
+  initializeTrialIfNeeded(db, getMachineId());
+  registerLocalLicensePolicyHook();
 
   const projectRoot = resolveProjectRoot(options.projectDir);
   const appVersion = readPackageVersion(projectRoot);
@@ -959,6 +1086,10 @@ export async function startLocalServer(
     getBaseHttpUrl: () => `http://127.0.0.1:${actualPort}`,
     shouldHydrateFromLocalApi: () => Boolean(nextBridge),
   });
+  const globalNotifierHolder = globalThis as {
+    __poneleplayLocalSyncNotifier?: LocalSyncNotifier;
+  };
+  globalNotifierHolder.__poneleplayLocalSyncNotifier = roomCoordinator.notifyRoom;
 
   const httpServer = http.createServer((req, res) => {
     const url = parseIncomingRequestUrl(req);
@@ -1115,6 +1246,9 @@ export async function startLocalServer(
     if (shutdownPromise) return shutdownPromise;
 
     shutdownPromise = (async () => {
+      if (globalNotifierHolder.__poneleplayLocalSyncNotifier === roomCoordinator.notifyRoom) {
+        delete globalNotifierHolder.__poneleplayLocalSyncNotifier;
+      }
       mdnsPublished = false;
       const activeBonjour = bonjour;
       const activeMdnsService = mdnsService;

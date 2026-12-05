@@ -16,7 +16,7 @@ export default async function PanelLayout({
 }) {
   const { slug } = await params;
   const isLocal = isLocalRuntime();
-  let role: PanelRole = "owner";
+  let role: PanelRole = isLocal ? "staff" : "owner";
 
   if (isLocal) {
     const cookieStore = await cookies();

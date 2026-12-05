@@ -172,8 +172,8 @@ fun TvPairingScreen(
         }
     }
 
-    // Status polling loop: checks every 2500ms
-    LaunchedEffect(pairingCode) {
+    // Status polling loop: checks every 2500ms (restarts if serverUrl or pairingCode changes)
+    LaunchedEffect(serverUrl, pairingCode) {
         val currentCode = pairingCode ?: return@LaunchedEffect
 
         while (isActive && isPairedData == null) {

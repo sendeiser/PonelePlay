@@ -9,6 +9,7 @@ import { fetchServerPartyConfig, getStoredPartyConfig } from "@/lib/api/party-co
 import { ThemeToggle } from "@/components/theme-toggle";
 import { FirstRunWizardModal } from "@/components/local/FirstRunWizardModal";
 import { LicenseBanner } from "@/components/local/LicenseBanner";
+import { isClientLocalRuntime } from "@/lib/local/client-runtime";
 import { LogoutButton } from "./logout-button";
 import { PanelPlaybackFooter } from "./panel-playback-footer";
 
@@ -50,11 +51,7 @@ export function PanelShell({ slug, role, isLocal, children }: PanelShellProps) {
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [showFirstRunWizard, setShowFirstRunWizard] = useState(false);
 
-  const effectiveIsLocal =
-    isLocal !== undefined
-      ? isLocal
-      : typeof process !== "undefined" &&
-        process.env?.NEXT_PUBLIC_PONELEPLAY_RUNTIME === "local";
+  const effectiveIsLocal = isLocal !== undefined ? isLocal : isClientLocalRuntime();
 
   useEffect(() => {
     if (!effectiveIsLocal) return;
@@ -380,7 +377,11 @@ export function PanelShell({ slug, role, isLocal, children }: PanelShellProps) {
       )}
 
       {/* Sticky Bottom Remote Playback Footer */}
-      <PanelPlaybackFooter slug={slug} isSidebarCollapsed={isSidebarCollapsed} />
+      <PanelPlaybackFooter
+        slug={slug}
+        isSidebarCollapsed={isSidebarCollapsed}
+        isLocal={effectiveIsLocal}
+      />
 
       {/* ==================== MOBILE BOTTOM NAV ==================== */}
       <nav className="md:hidden fixed bottom-0 left-0 right-0 z-50 bg-th-shell/95 backdrop-blur-md border-t border-th-border flex items-center justify-around px-1 min-h-[64px] pb-[env(safe-area-inset-bottom,0px)] shadow-lg">

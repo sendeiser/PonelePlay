@@ -76,9 +76,17 @@ function ensureNodeTsHooks() {
   });
 }
 
-ensureNodeTsHooks();
+const lanInfoMjsPath = path.join(projectRoot, "src", "lib", "local", "network", "lan-info.mjs");
+const lanInfoTsPath = path.join(projectRoot, "src", "lib", "local", "network", "lan-info.ts");
+const useCompiledMjs = fs.existsSync(lanInfoMjsPath);
 
-const lanInfo = await import("../src/lib/local/network/lan-info.ts");
+if (!useCompiledMjs) {
+  ensureNodeTsHooks();
+}
+
+const lanInfo = await import(
+  pathToFileURL(useCompiledMjs ? lanInfoMjsPath : lanInfoTsPath).href
+);
 
 export const pickPreferredLanIp = lanInfo.pickPreferredLanIp;
 export const findAvailablePort = lanInfo.findAvailablePort;

@@ -26,6 +26,7 @@ function bootDesktopShell() {
   let tray = null;
   let serverChild = null;
   let discoveredPort = null;
+  let serverExitInfo = null;
 
   const gotSingleInstanceLock = app.requestSingleInstanceLock();
   if (!gotSingleInstanceLock) {
@@ -138,6 +139,7 @@ function bootDesktopShell() {
       nodeEnv: app.isPackaged ? "production" : process.env.NODE_ENV || "production",
     });
 
+    serverExitInfo = null;
     const child = spawn(spec.command, spec.args, {
       cwd: spec.cwd,
       env: spec.env,
@@ -162,7 +164,8 @@ function bootDesktopShell() {
       console.error(chunk.toString("utf8"));
     });
 
-    child.once("exit", (code) => {
+    child.once("exit", (code, signal) => {
+      serverExitInfo = { code, signal };
       serverChild = null;
       if (!windowController.getState().isQuitting) {
         console.error(`[PonelePlay Desktop] Local server exited unexpectedly (code ${code})`);
@@ -199,7 +202,14 @@ function bootDesktopShell() {
 
     try {
       const ready = await waitForLocalServerReady({
+        child: serverChild,
         getDiscoveredPort: () => discoveredPort,
+        shouldAbort: () =>
+          serverExitInfo
+            ? new Error(
+                `PonelePlay local server exited prematurely (code=${serverExitInfo.code ?? "null"}, signal=${serverExitInfo.signal ?? "none"})`,
+              )
+            : null,
         timeoutMs: 25000,
         intervalMs: 200,
       });

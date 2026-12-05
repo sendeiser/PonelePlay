@@ -6,12 +6,17 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { closeLocalDb, getLocalDb } from "../db/connection";
+import { createHotBackup } from "../db/backup";
+import { ensureDbSchemaReady } from "../db/rpc-schema";
+import { executeLocalRpc, resetLocalLicensePolicyHook } from "../db/rpcs";
 import {
   findAvailablePort,
+  openAndVerifyLocalDb,
   pickPreferredLanIp,
   startLocalServer,
   type LocalServerHandle,
 } from "../network/lan-info";
+import { notifySyncRoom } from "../../sync/server-notify";
 
 function makeIface(
   address: string,
@@ -146,6 +151,7 @@ describe("local network lan-info & unified local server", () => {
       await closeServer(srv);
     }
     closeLocalDb();
+    resetLocalLicensePolicyHook();
 
     for (const [key, val] of Object.entries(savedEnv)) {
       if (val === undefined) {
@@ -279,14 +285,42 @@ describe("local network lan-info & unified local server", () => {
 
       const db = getLocalDb();
       const license = db
-        .prepare("SELECT id, plan, max_tvs, max_guests FROM local_license_state WHERE id = 1")
-        .get() as { id: number; plan: string; max_tvs: number; max_guests: number } | undefined;
+        .prepare(
+          "SELECT id, plan, machine_id, max_tvs, max_guests, activated_at, expires_at FROM local_license_state WHERE id = 1",
+        )
+        .get() as
+        | {
+            id: number;
+            plan: string;
+            machine_id: string;
+            max_tvs: number;
+            max_guests: number;
+            activated_at: number;
+            expires_at: number;
+          }
+        | undefined;
       expect(license).toMatchObject({
         id: 1,
-        plan: "trial",
+        plan: "trial_7d",
         max_tvs: 1,
         max_guests: 15,
       });
+      expect(license?.machine_id).toMatch(/^[a-f0-9]{64}$/);
+      expect((license?.expires_at ?? 0) - (license?.activated_at ?? 0)).toBe(
+        7 * 24 * 60 * 60 * 1000,
+      );
+
+      // License policy hook is active on boot (enforcing trial maxTvs = 1)
+      db.prepare(
+        "INSERT INTO venues (id, owner_id, name, slug, accent_color) VALUES ('v-boot', 'o-boot', 'Boot Bar', 'boot-bar', '#FFB703')",
+      ).run();
+      expect(
+        executeLocalRpc(db, "owner_pair_player", { p_venue_id: "v-boot", p_name: "TV 1" }).error,
+      ).toBeNull();
+      expect(
+        executeLocalRpc(db, "owner_pair_player", { p_venue_id: "v-boot", p_name: "TV 2" }).error
+          ?.code,
+      ).toBe("LICENSE_LIMIT_TV");
 
       // Bonjour _poneleplay._tcp advertised with TXT { mode: "local", version, port }
       expect(publishedCalls).toHaveLength(1);
@@ -593,6 +627,100 @@ describe("local network lan-info & unified local server", () => {
       // Server remains healthy and responsive
       const healthRes = await fetch(`http://127.0.0.1:${basePort}/health`);
       expect(healthRes.status).toBe(200);
+    });
+
+    it("quarantines corrupted poneleplay.db on startup and restores newest valid backup cleanly", async () => {
+      // 1. Seed valid DB + hot backup in <tempDir>/backups/
+      process.env.PONELEPLAY_DATA_DIR = tempDir;
+      const seededDb = getLocalDb();
+      ensureDbSchemaReady(seededDb);
+      seededDb
+        .prepare(
+          "INSERT INTO venues (id, owner_id, name, slug, accent_color) VALUES ('v-recover', 'o-recover', 'Bar Rescatado', 'bar-rescatado', '#FFB703')",
+        )
+        .run();
+
+      const backupsDir = path.join(tempDir, "backups");
+      const validBackupPath = path.join(backupsDir, "poneleplay-2026-12-04-valid.sqlite");
+      await createHotBackup(seededDb, validBackupPath);
+      closeLocalDb();
+
+      // 2. Corrupt active poneleplay.db on disk
+      const activeDbPath = path.join(tempDir, "poneleplay.db");
+      fs.writeFileSync(activeDbPath, Buffer.from("CORRUPTED_BYTES_NOT_A_SQLITE_HEADER_123456"));
+
+      // 3. Startup recovery quarantines corrupt DB and restores from validBackupPath
+      const recoveredDb = await openAndVerifyLocalDb(tempDir);
+      const venue = recoveredDb
+        .prepare("SELECT name, slug FROM venues WHERE id = 'v-recover'")
+        .get() as { name: string; slug: string } | undefined;
+      expect(venue).toEqual({ name: "Bar Rescatado", slug: "bar-rescatado" });
+
+      const quarantined = fs
+        .readdirSync(tempDir)
+        .filter((name) => name.startsWith("poneleplay.db.corrupt-"));
+      expect(quarantined).toHaveLength(1);
+    });
+
+    it("bridges notifySyncRoom() in local mode via in-process __poneleplayLocalSyncNotifier without calling external Cloudflare Worker", async () => {
+      const basePort = await findFreeTestBasePort(4300);
+      activeHandle = await startLocalServer({
+        port: basePort,
+        endPort: basePort + 10,
+        dataDir: tempDir,
+        enableNext: false,
+        enableMdns: false,
+      });
+
+      const ws = new WebSocket(`ws://127.0.0.1:${basePort}/ws/local-notify?role=tv&clientId=tv-n1`);
+      const received: Array<Record<string, unknown>> = [];
+      await new Promise<void>((resolve, reject) => {
+        ws.once("open", () => resolve());
+        ws.once("error", reject);
+      });
+      ws.on("message", (raw) => {
+        const text = raw.toString("utf8");
+        if (text !== "pong") received.push(JSON.parse(text) as Record<string, unknown>);
+      });
+
+      const originalFetch = globalThis.fetch;
+      const fetchCalls: string[] = [];
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const urlStr = typeof input === "string" ? input : input.toString();
+        fetchCalls.push(urlStr);
+        throw new Error(`Unexpected external fetch: ${urlStr}`);
+      }) as unknown as typeof fetch;
+
+      try {
+        const notified = await notifySyncRoom("local-notify", {
+          partyEvent: { type: "live_dedication", dedication: "Salud!" },
+          refreshFromOrigin: false,
+        });
+        expect(notified).toBe(true);
+        expect(fetchCalls).toEqual([]);
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+
+      await new Promise<void>((resolve, reject) => {
+        const deadline = Date.now() + 2000;
+        const tick = () => {
+          if (received.some((m) => m.type === "party:event")) {
+            resolve();
+            return;
+          }
+          if (Date.now() > deadline) {
+            reject(new Error(`Timed out waiting for local party:event: ${JSON.stringify(received)}`));
+            return;
+          }
+          setTimeout(tick, 20);
+        };
+        tick();
+      });
+
+      const closed = new Promise<void>((resolve) => ws.once("close", () => resolve()));
+      ws.close();
+      await closed;
     });
   });
 });

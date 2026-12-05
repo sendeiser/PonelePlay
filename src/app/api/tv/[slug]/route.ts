@@ -6,6 +6,7 @@ import {
   resolveEffectiveQueueThreshold,
 } from "@/lib/domain/party";
 import { loadVenuePartyConfigFromDb } from "@/lib/api/party-server";
+import { resolveRequestOriginForQr } from "@/lib/local/network/lan-origin";
 import { getCachedTvFeed, setCachedTvFeed } from "@/lib/sync/server-notify";
 
 interface QueueItemFeed {
@@ -106,8 +107,7 @@ export async function GET(
       return n >= 9999 ? 0 : Math.max(0, n);
     };
 
-    const host = req.headers.get("host") || "poneleplay.netlify.app";
-    const proto = req.headers.get("x-forwarded-proto") || "https";
+    const { proto, host, isLocal } = resolveRequestOriginForQr(req);
     const clientUrl = `${proto}://${host}/p/${slug}`;
 
     const deviceId = req.nextUrl.searchParams.get("device_id") || req.headers.get("x-device-id");
@@ -422,21 +422,32 @@ export async function GET(
         };
       }),
       clientUrl,
-      syncConfig: {
-        cloudWsUrl:
-          (
-            process.env.NEXT_PUBLIC_SYNC_WS_URL ||
-            process.env.SYNC_HTTP_URL ||
-            (process.env.NODE_ENV === "production"
-              ? "https://poneleplay-sync.martinsgons709.workers.dev"
-              : "")
-          )
-            .trim()
-            .replace(/\/+$/, "")
-            .replace(/^https:\/\//i, "wss://")
-            .replace(/^http:\/\//i, "ws://") || null,
-        lanPort: Number(process.env.NEXT_PUBLIC_LAN_HUB_PORT || 4321) || 4321,
-      },
+      syncConfig: isLocal
+        ? {
+            cloudWsUrl: null,
+            lanPort:
+              Number(
+                process.env.PONELEPLAY_LAN_PORT ||
+                  process.env.PORT ||
+                  process.env.NEXT_PUBLIC_LAN_HUB_PORT ||
+                  3000,
+              ) || 3000,
+          }
+        : {
+            cloudWsUrl:
+              (
+                process.env.NEXT_PUBLIC_SYNC_WS_URL ||
+                process.env.SYNC_HTTP_URL ||
+                (process.env.NODE_ENV === "production"
+                  ? "https://poneleplay-sync.martinsgons709.workers.dev"
+                  : "")
+              )
+                .trim()
+                .replace(/\/+$/, "")
+                .replace(/^https:\/\//i, "wss://")
+                .replace(/^http:\/\//i, "ws://") || null,
+            lanPort: Number(process.env.NEXT_PUBLIC_LAN_HUB_PORT || 4321) || 4321,
+          },
       serverTime: new Date().toISOString(),
     };
 

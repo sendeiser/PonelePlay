@@ -95,6 +95,11 @@ export function closeLocalDb(): void {
         // Ignore rollback failure on shutdown
       }
     }
+    try {
+      db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    } catch {
+      // Ignore checkpoint failure on shutdown (e.g. :memory: or read-only)
+    }
     db.close();
   }
 }

@@ -1,3 +1,5 @@
+import { isLocalRuntime } from "@/lib/local/runtime";
+
 interface CacheEntry<T> {
   value: T;
   expiresAtMs: number;
@@ -59,16 +61,36 @@ export interface CloudRoomNotifyOptions {
   refreshFromOrigin?: boolean;
 }
 
+export type LocalSyncNotifier = (
+  slug: string,
+  options: CloudRoomNotifyOptions,
+) => void | Promise<void>;
+
 /**
  * Invalidates warm API caches for the venue and notifies the Cloudflare Durable Object
+ * (or the in-process local WebSocket SyncRoomEngine bridge when running in local mode)
  * so all connected TVs, Cabina, LAN Hub, and mobile guests refresh via push without DB polling.
  */
 export async function notifySyncRoom(
   slug: string,
   options: CloudRoomNotifyOptions = {},
-): Promise<void> {
-  if (!slug) return;
+): Promise<boolean> {
+  if (!slug) return false;
   invalidateVenueSyncCache(slug);
+
+  if (isLocalRuntime()) {
+    const localNotifier = (
+      globalThis as { __poneleplayLocalSyncNotifier?: LocalSyncNotifier }
+    ).__poneleplayLocalSyncNotifier;
+    if (typeof localNotifier === "function") {
+      try {
+        await localNotifier(slug, options);
+      } catch {
+        // Non-blocking in-process notification
+      }
+    }
+    return true;
+  }
 
   const rawBase =
     process.env.SYNC_HTTP_URL?.trim() ||
@@ -79,7 +101,7 @@ export async function notifySyncRoom(
       ? "https://poneleplay-sync.martinsgons709.workers.dev"
       : "");
 
-  if (!rawBase) return;
+  if (!rawBase) return false;
 
   const baseUrl = rawBase.replace(/\/+$/, "");
   const secret = process.env.SYNC_SHARED_SECRET?.trim();
@@ -93,7 +115,7 @@ export async function notifySyncRoom(
   try {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 1800);
-    await fetch(`${baseUrl}/internal/room/${encodeURIComponent(slug)}/notify`, {
+    const res = await fetch(`${baseUrl}/internal/room/${encodeURIComponent(slug)}/notify`, {
       method: "POST",
       headers,
       body: JSON.stringify({
@@ -103,7 +125,8 @@ export async function notifySyncRoom(
       }),
       signal: controller.signal,
     }).finally(() => clearTimeout(timeout));
+    return Boolean(res?.ok);
   } catch {
-    // Non-blocking notification
+    return false;
   }
 }
