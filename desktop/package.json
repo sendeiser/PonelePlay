@@ -31,12 +31,11 @@
     ],
     "extraResources": [
       {
-        "from": "resources/app-server",
-        "to": "app-server",
+        "from": "resources",
+        "to": ".",
         "filter": [
-          "**/*",
-          "**/node_modules/**/*",
-          "!**/.worktrees/**"
+          "app-server/**/*",
+          "!app-server/.worktrees/**/*"
         ]
       }
     ],

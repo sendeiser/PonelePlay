@@ -97,10 +97,13 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
       expect(Array.isArray(extraResources)).toBe(true);
       const appServerRes = extraResources.find(
         (entry: { from?: string; to?: string; filter?: string[] }) =>
-          entry.from === "resources/app-server" && entry.to === "app-server",
+          (entry.from === "resources" && entry.to === ".") ||
+          (entry.from === "resources/app-server" && entry.to === "app-server"),
       );
       expect(appServerRes).toBeDefined();
-      expect(appServerRes.filter).toContain("**/node_modules/**/*");
+      expect(appServerRes.from).toBe("resources");
+      expect(appServerRes.to).toBe(".");
+      expect(appServerRes.filter).toContain("app-server/**/*");
     });
   });
 
