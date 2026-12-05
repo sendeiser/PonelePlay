@@ -23,7 +23,7 @@ export const CLOCK_ROLLBACK_TOLERANCE_MS = 300_000;
  */
 export const EMBEDDED_PUBLIC_KEY_PEM = [
   "-----BEGIN PUBLIC KEY-----",
-  "MCowBQYDK2VwAyEAlQb6z/QWo8oRhvrOU28KoiwxGuZSC5VqXC4GdxHKpRo=",
+  "MCowBQYDK2VwAyEAwfFVbfmtzbt3HUWiFZesJWokwmCil1SKKGgJCM+HODE=",
   "-----END PUBLIC KEY-----",
 ].join("\n");
 
