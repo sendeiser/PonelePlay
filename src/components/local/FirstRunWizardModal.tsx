@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   Check,
@@ -59,11 +59,7 @@ export function FirstRunWizardModal({
   const [error, setError] = useState<string | null>(null);
   const [licenseSuccess, setLicenseSuccess] = useState<string | null>(null);
 
-  if (!isOpen) {
-    return null;
-  }
-
-  async function fetchLicenseSummary() {
+  const fetchLicenseSummary = useCallback(async () => {
     try {
       const res = await fetch("/api/local/license", {
         method: "GET",
@@ -87,6 +83,16 @@ export function FirstRunWizardModal({
     } catch {
       // Non-blocking: user can still enter the panel on trial
     }
+  }, []);
+
+  useEffect(() => {
+    if (isOpen && step === "license" && !machineId) {
+      void fetchLicenseSummary();
+    }
+  }, [isOpen, step, machineId, fetchLicenseSummary]);
+
+  if (!isOpen) {
+    return null;
   }
 
   async function handleSetupSubmit(e: React.FormEvent) {
@@ -215,6 +221,12 @@ export function FirstRunWizardModal({
     router.refresh();
   }
 
+  const isDemoBlocked =
+    Boolean((licenseInfo as { clockRollbackDetected?: boolean } | null)?.clockRollbackDetected) ||
+    licenseInfo?.status === "expired" ||
+    licenseInfo?.status === "invalid";
+  const isPaidActive = licenseInfo?.status === "active";
+
   const card = (
     <div
       role="dialog"
@@ -235,12 +247,14 @@ export function FirstRunWizardModal({
             >
               {step === "setup"
                 ? "Bienvenido a PonelePlay Local"
-                : "¡Tu local ya está listo!"}
+                : isPaidActive
+                  ? "¡Licencia activada!"
+                  : "Activá tu licencia o usá la Demo de 7 días"}
             </h2>
             <p className="text-xs text-th-text-2 mt-0.5">
               {step === "setup"
-                ? "Configurá tu local y cuenta de dueño en 1 paso para empezar tu prueba gratuita."
-                : "Activá una licencia ahora o comenzá directamente con tus 7 días de prueba."}
+                ? "100 % local en esta PC (sin internet ni nube). Esta contraseña protege tu panel del Wi-Fi de los clientes."
+                : "Pegá tu clave PPL1 offline o probá el sistema gratis durante 1 semana (1 TV · 15 invitados)."}
             </p>
           </div>
         </div>
@@ -370,18 +384,20 @@ export function FirstRunWizardModal({
               disabled={submittingSetup}
               className="w-full h-11 rounded-xl bg-th-accent hover:bg-th-accent-hover text-white font-semibold text-sm shadow-sm transition-all disabled:opacity-50 cursor-pointer"
             >
-              {submittingSetup ? "Creando local..." : "Crear local y comenzar prueba"}
+              {submittingSetup ? "Creando local..." : "Continuar a licencia / demo"}
             </button>
           </form>
         ) : (
           <div className="space-y-4">
             <div className="rounded-xl bg-th-recessed border border-th-border p-4 flex items-start gap-3">
-              <CheckCircle2 className="size-5 text-th-emerald shrink-0 mt-0.5" />
+              <CheckCircle2 className={`size-5 shrink-0 mt-0.5 ${isDemoBlocked ? "text-th-danger" : "text-th-emerald"}`} />
               <div className="space-y-1 text-xs">
                 <p className="font-bold text-th-text">
-                  {licenseInfo?.status === "active"
+                  {isPaidActive && licenseInfo
                     ? `Licencia ${licenseInfo.plan === "lifetime" ? "De por vida" : "Mensual"} activa`
-                    : "Prueba gratuita de 7 días activa"}
+                    : isDemoBlocked
+                      ? "La demo de 7 días venció. Ingresá una clave PPL1 para continuar."
+                      : "Demo gratuita de 1 semana (7 días) disponible"}
                 </p>
                 <p className="text-th-text-2">
                   Límites actuales:{" "}
@@ -435,10 +451,10 @@ export function FirstRunWizardModal({
               </p>
             </div>
 
-            {/* Optional PPL1 key activation */}
+            {/* PPL1 key activation or 7-day Demo choice */}
             <form onSubmit={(e) => void handleActivateLicense(e)} className="space-y-2.5">
               <label htmlFor="wizard-license-key" className="ui-label font-mono uppercase">
-                ¿Tenés una clave de licencia? (Opcional)
+                Clave de licencia offline (PPL1)
               </label>
               <textarea
                 id="wizard-license-key"
@@ -453,17 +469,32 @@ export function FirstRunWizardModal({
                 <button
                   type="submit"
                   disabled={activatingLicense || !licenseKeyInput.trim()}
-                  className="sm:w-auto px-4 h-10 rounded-xl border border-th-border bg-th-recessed hover:bg-th-hover text-th-text font-semibold text-xs transition-colors disabled:opacity-50 cursor-pointer"
+                  className={
+                    isPaidActive
+                      ? "sm:w-auto px-4 h-10 rounded-xl border border-th-border bg-th-recessed hover:bg-th-hover text-th-text font-semibold text-xs transition-colors disabled:opacity-50 cursor-pointer"
+                      : "flex-1 px-4 h-10 rounded-xl bg-th-accent hover:bg-th-accent-hover text-white font-semibold text-xs transition-colors disabled:opacity-50 cursor-pointer"
+                  }
                 >
                   {activatingLicense ? "Validando..." : "Activar licencia"}
                 </button>
-                <button
-                  type="button"
-                  onClick={handleFinish}
-                  className="flex-1 h-10 rounded-xl bg-th-accent hover:bg-th-accent-hover text-white font-semibold text-sm shadow-sm transition-all cursor-pointer"
-                >
-                  Ir al Panel
-                </button>
+                {isPaidActive ? (
+                  <button
+                    type="button"
+                    onClick={handleFinish}
+                    className="flex-1 h-10 rounded-xl bg-th-accent hover:bg-th-accent-hover text-white font-semibold text-sm shadow-sm transition-all cursor-pointer"
+                  >
+                    Ir al Panel
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isDemoBlocked}
+                    onClick={handleFinish}
+                    className="flex-1 h-10 rounded-xl border border-th-border bg-th-recessed hover:bg-th-hover text-th-text font-semibold text-xs transition-all disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    Usar Demo gratis de 1 semana (7 días)
+                  </button>
+                )}
               </div>
             </form>
           </div>

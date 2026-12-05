@@ -10,6 +10,9 @@ const pushMock = vi.fn();
 const replaceMock = vi.fn();
 const refreshMock = vi.fn();
 const prefetchMock = vi.fn();
+const redirectMock = vi.fn((url: string) => {
+  throw new Error(`NEXT_REDIRECT:${url}`);
+});
 const signOutOwnerMock = vi.fn().mockResolvedValue(undefined);
 
 vi.mock("@/lib/api/auth", () => ({
@@ -25,6 +28,7 @@ vi.mock("next/navigation", () => ({
   }),
   useSearchParams: () => new URLSearchParams(),
   usePathname: () => "/panel/bar-la-esquina",
+  redirect: (url: string) => redirectMock(url),
 }));
 
 vi.mock("@/components/theme-toggle", () => ({
@@ -67,6 +71,10 @@ describe("Task 8 UI: FirstRunWizardModal, LicenseBanner, /panel/login & PanelShe
     replaceMock.mockReset();
     refreshMock.mockReset();
     prefetchMock.mockReset();
+    redirectMock.mockReset();
+    redirectMock.mockImplementation((url: string) => {
+      throw new Error(`NEXT_REDIRECT:${url}`);
+    });
     signOutOwnerMock.mockReset();
     signOutOwnerMock.mockResolvedValue(undefined);
   });
@@ -168,10 +176,13 @@ describe("Task 8 UI: FirstRunWizardModal, LicenseBanner, /panel/login & PanelShe
       target: { value: "secreto123" },
     });
 
-    fireEvent.click(screen.getByRole("button", { name: /Crear local/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Continuar a licencia \/ demo/i }));
 
     await waitFor(() => {
       expect(screen.getByText(machineId)).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: /Usar Demo gratis de 1 semana/i }),
+      ).toBeEnabled();
     });
 
     // Copy machineId
@@ -508,5 +519,147 @@ describe("Task 8 UI: FirstRunWizardModal, LicenseBanner, /panel/login & PanelShe
       expect(refreshMock).toHaveBeenCalled();
     });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("FirstRunWizardModal allows entering 7-day demo when active trial and blocks demo when expired", async () => {
+    const machineId = "d".repeat(64);
+    const onComplete = vi.fn();
+
+    // 1) Active trial -> "Usar Demo gratis de 1 semana (7 días)" works cleanly
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        ok: true,
+        machineId,
+        license: {
+          status: "trial",
+          plan: "trial_7d",
+          maxTvs: 1,
+          maxGuests: 15,
+          daysRemaining: 7,
+        },
+      }),
+    }) as unknown as typeof fetch;
+
+    render(
+      <FirstRunWizardModal
+        isOpen={true}
+        initialStep="license"
+        initialSlug="bar-prueba"
+        onComplete={onComplete}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(machineId)).toBeInTheDocument();
+    });
+    const demoBtn = screen.getByRole("button", { name: /Usar Demo gratis de 1 semana/i });
+    expect(demoBtn).toBeEnabled();
+    fireEvent.click(demoBtn);
+    expect(onComplete).toHaveBeenCalledWith("bar-prueba");
+
+    // 2) Expired trial -> demo entry is disabled and requires PPL1 activation
+    cleanup();
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        ok: true,
+        machineId,
+        license: {
+          status: "expired",
+          plan: "trial_7d",
+          maxTvs: 1,
+          maxGuests: 15,
+          daysRemaining: 0,
+        },
+      }),
+    }) as unknown as typeof fetch;
+
+    render(
+      <FirstRunWizardModal
+        isOpen={true}
+        initialStep="license"
+        initialSlug="bar-prueba"
+        onComplete={onComplete}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/La demo de 7 días venció\. Ingresá una clave PPL1 para continuar\./i),
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByRole("button", { name: /Usar Demo gratis de 1 semana/i })).toBeDisabled();
+  });
+
+  it("LicenseBanner auto-opens PPL1 activation drawer on expired license and /panel/login redirects active sessions", async () => {
+    const machineId = "e".repeat(64);
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/local/runtime-info")) {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            runtime: "local",
+            setupCompleted: true,
+            venue: { id: "v-1", name: "Bar Activo", slug: "bar-activo" },
+          }),
+        } as Response;
+      }
+      if (url.includes("/api/local/auth")) {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            user: { id: "u-1", role: "owner", venueSlug: "bar-activo" },
+          }),
+        } as Response;
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          ok: true,
+          machineId,
+          license: {
+            valid: false,
+            status: "expired",
+            plan: "trial_7d",
+            code: "LICENSE_EXPIRED",
+            machineId,
+            maxTvs: 1,
+            maxGuests: 15,
+            clockRollbackDetected: false,
+            daysRemaining: 0,
+          },
+        }),
+      } as Response;
+    }) as unknown as typeof fetch;
+
+    render(<LicenseBanner role="owner" />);
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Clave de licencia PPL1/i)).toBeInTheDocument();
+    });
+
+    cleanup();
+    render(<PanelLoginPage />);
+    await waitFor(() => {
+      expect(replaceMock).toHaveBeenCalledWith("/panel/bar-activo");
+    });
+
+    // HomePage redirects to /panel/login only when PONELEPLAY_RUNTIME=local
+    const { default: HomePage } = await import("@/app/page");
+    const prevRuntime = process.env.PONELEPLAY_RUNTIME;
+    try {
+      process.env.PONELEPLAY_RUNTIME = "local";
+      expect(() => HomePage()).toThrow("NEXT_REDIRECT:/panel/login");
+      expect(redirectMock).toHaveBeenCalledWith("/panel/login");
+    } finally {
+      if (prevRuntime === undefined) {
+        delete process.env.PONELEPLAY_RUNTIME;
+      } else {
+        process.env.PONELEPLAY_RUNTIME = prevRuntime;
+      }
+    }
   });
 });

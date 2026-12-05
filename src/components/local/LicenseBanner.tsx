@@ -55,6 +55,12 @@ export function LicenseBanner({ role = "owner" }: LicenseBannerProps) {
       if (data.ok && data.license) {
         setLicense(data.license);
         setMachineId(data.machineId || data.license.machineId || "");
+        if (
+          role === "owner" &&
+          (data.license.status === "expired" || data.license.status === "invalid")
+        ) {
+          setDrawerOpen(true);
+        }
       }
     } catch {
       // Silent fallback if endpoint unreachable

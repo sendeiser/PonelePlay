@@ -56,7 +56,38 @@ function LocalPanelLoginContent() {
         setIsLocal(true);
         setSetupCompleted(Boolean(data.setupCompleted));
         setVenue(data.venue ?? null);
-        setCheckingRuntime(false);
+        if (data.setupCompleted) {
+          try {
+            const authRes = await fetch("/api/local/auth", {
+              method: "GET",
+              credentials: "same-origin",
+              cache: "no-store",
+            });
+            if (active && authRes?.ok) {
+              const authData = (await authRes.json().catch(() => null)) as {
+                ok?: boolean;
+                user?: { venueSlug?: string };
+              } | null;
+              if (authData?.ok && authData.user?.venueSlug) {
+                const target =
+                  nextParam &&
+                  nextParam.startsWith("/panel/") &&
+                  !nextParam.startsWith("/panel/login")
+                    ? nextParam
+                    : pairCodeParam
+                      ? `/panel/${authData.user.venueSlug}?pair_code=${encodeURIComponent(pairCodeParam)}`
+                      : `/panel/${authData.user.venueSlug}`;
+                router.replace(target);
+                return;
+              }
+            }
+          } catch {
+            // Fall through to login form cleanly
+          }
+        }
+        if (active) {
+          setCheckingRuntime(false);
+        }
       })
       .catch(() => {
         if (active) {
@@ -196,7 +227,7 @@ function LocalPanelLoginContent() {
               {venue?.name || "PonelePlay Local"}
             </h1>
             <p className="text-[11px] font-mono text-th-muted">
-              Cabina & Administración Offline
+              100 % local en esta PC · sin internet
             </p>
           </div>
         </div>

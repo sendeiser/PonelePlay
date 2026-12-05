@@ -213,7 +213,7 @@ function bootDesktopShell() {
         timeoutMs: 25000,
         intervalMs: 200,
       });
-      windowController.setServerReady(ready.url);
+      windowController.setServerReady(`${ready.url}/panel/login`);
     } catch (error) {
       console.error("[PonelePlay Desktop] Failed waiting for local server:", error);
       await quitCompletely();

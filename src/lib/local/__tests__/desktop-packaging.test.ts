@@ -143,6 +143,7 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
       expect(source).toContain("requestSingleInstanceLock");
       expect(source).toContain("second-instance");
       expect(source).toContain("mainWindow.destroy()");
+      expect(source).toContain("/panel/login");
       expect(combinedSource).toContain("Modo Bandeja (Ocultar UI — máx. ahorro RAM)");
       expect(combinedSource).toContain("Abrir PonelePlay");
       expect(combinedSource).toContain("Salir por completo");

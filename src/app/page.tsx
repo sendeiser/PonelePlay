@@ -1,9 +1,17 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { BrandMark, Wordmark } from "@/components/brand";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { LandingSubscriptionsSection } from "@/components/landing/landing-subscriptions-section";
+import { isLocalRuntime } from "@/lib/local/runtime";
+
+export const dynamic = "force-dynamic";
 
 export default function HomePage() {
+  if (isLocalRuntime()) {
+    redirect("/panel/login");
+  }
+
   return (
     <main className="min-h-screen bg-th-canvas text-th-text flex flex-col justify-between relative overflow-hidden">
       {/* Header */}
