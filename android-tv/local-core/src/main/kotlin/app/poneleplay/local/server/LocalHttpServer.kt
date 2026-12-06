@@ -52,7 +52,8 @@ class LocalHttpServer(
     private val assetLoader: (String) -> ByteArray?,
     private val onEqChanged: (AudioEqConfig) -> Unit = {},
     private val onServerEvent: () -> Unit = {},
-    private val appVersion: String = "3.5.0"
+    private val appVersion: String = "3.5.0",
+    private val hostPlatform: String = "android-tv"
 ) {
     private var engine: EmbeddedServer<*, *>? = null
     @Volatile var boundPort: Int = 3000
@@ -115,7 +116,7 @@ class LocalHttpServer(
                         put("ok", true)
                         put("runtime", "local")
                         put("mode", "local")
-                        put("platform", "android")
+                        put("platform", hostPlatform)
                         put("version", appVersion)
                         put("port", boundPort)
                         put("lanIp", lanIp)

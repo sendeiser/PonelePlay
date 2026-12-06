@@ -174,4 +174,79 @@ class LocalHttpServerIntegrationTest {
             driver.close()
         }
     }
+
+    @Test
+    fun mobileHostPlatformAndPresenceCountTrackingWork() {
+        val driver = JdbcSqliteDriver()
+        val license = LocalLicenseService(driver, "d".repeat(64)).apply { ensureInitialized() }
+        val auth = LocalAuthService(driver)
+        val repo = LocalVenueRepository(driver, license)
+        val presenceCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val presenceLatch = CountDownLatch(2)
+        val sync = LocalSyncRoomEngine(onPresenceChanged = {
+            presenceCount.incrementAndGet()
+            presenceLatch.countDown()
+        })
+        val yt = YouTubeSearchService(driver)
+
+        val server = LocalHttpServer(
+            authService = auth,
+            licenseService = license,
+            repo = repo,
+            youtubeSearch = yt,
+            syncEngine = sync,
+            assetLoader = { path -> "<html><body>$path</body></html>".toByteArray() },
+            hostPlatform = "android-mobile"
+        )
+
+        val port = server.start(preferredPorts = emptyList(), bindPort = null)
+        assertTrue(port > 0)
+        val base = "http://127.0.0.1:$port"
+
+        try {
+            val (setupCode, setupRes) = postJson(
+                "$base/api/local/auth",
+                JSONObject()
+                    .put("action", "setup")
+                    .put("venueName", "Bar Mobile")
+                    .put("email", "mobile@local.com")
+                    .put("password", "secret1234")
+            )
+            assertEquals(200, setupCode)
+            val slug = setupRes.getJSONObject("user").getString("venueSlug")
+
+            val (infoCode, infoJson) = getJson("$base/api/local/runtime-info")
+            assertEquals(200, infoCode)
+            assertEquals("android-mobile", infoJson.getString("platform"))
+
+            val joinLatch = CountDownLatch(2)
+            val listener = object : WebSocketListener() {
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    val m = JSONObject(text)
+                    if (m.optString("type") == "room:snapshot") {
+                        joinLatch.countDown()
+                    }
+                }
+            }
+            val tvWs = client.newWebSocket(
+                Request.Builder().url("ws://127.0.0.1:$port/ws/$slug?role=tv&clientId=tv-mob-1").build(),
+                listener
+            )
+            val guestWs = client.newWebSocket(
+                Request.Builder().url("ws://127.0.0.1:$port/ws/$slug?role=guest&clientId=guest-mob-1").build(),
+                listener
+            )
+            assertTrue(joinLatch.await(5, TimeUnit.SECONDS))
+            assertTrue(presenceLatch.await(5, TimeUnit.SECONDS))
+            assertTrue(presenceCount.get() >= 2)
+            val (tvs, guests) = sync.getTotalConnectedCounts()
+            assertEquals(1, tvs)
+            assertEquals(1, guests)
+            tvWs.close(1000, "done")
+            guestWs.close(1000, "done")
+        } finally {
+            server.stop()
+            driver.close()
+        }
+    }
 }

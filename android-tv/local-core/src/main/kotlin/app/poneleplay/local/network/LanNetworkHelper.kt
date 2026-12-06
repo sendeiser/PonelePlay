@@ -13,6 +13,7 @@ object LanNetworkHelper {
                 val name = iface.name.lowercase()
                 val baseScore = when {
                     name.startsWith("eth") || name.startsWith("wlan") || name.startsWith("en") -> 20
+                    name.startsWith("ap") || name.startsWith("swlan") || name.contains("softap") || name.startsWith("rndis") -> 15
                     name.contains("tun") || name.contains("rmnet") || name.contains("p2p") -> -10
                     else -> 5
                 }

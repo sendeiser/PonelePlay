@@ -18,7 +18,9 @@ data class SyncRoomClient(
  * Runtime-agnostic WebSocket room coordinator for Ktor matching the PonelePlay v2 sync protocol
  * consumed by `TvSyncSocketClient.kt`.
  */
-class LocalSyncRoomEngine {
+class LocalSyncRoomEngine(
+    private val onPresenceChanged: () -> Unit = {}
+) {
     private val rooms = ConcurrentHashMap<String, CopyOnWriteArrayList<SyncRoomClient>>()
 
     suspend fun joinClient(
@@ -41,12 +43,29 @@ class LocalSyncRoomEngine {
             }.toString()
         )
         broadcastPresence(slug)
+        onPresenceChanged()
     }
 
     suspend fun removeClient(slug: String, clientId: String) {
         val list = rooms[slug] ?: return
         list.removeAll { it.clientId == clientId }
         broadcastPresence(slug)
+        onPresenceChanged()
+    }
+
+    fun getTotalConnectedCounts(): Pair<Int, Int> {
+        var tvs = 0
+        var clients = 0
+        for (list in rooms.values) {
+            for (c in list) {
+                when (c.role) {
+                    "tv" -> tvs++
+                    "master" -> {}
+                    else -> clients++
+                }
+            }
+        }
+        return tvs to clients
     }
 
     fun getPresenceSummary(slug: String): JSONObject = buildPresenceSummary(slug)
@@ -160,6 +179,7 @@ class LocalSyncRoomEngine {
         }
         if (dead.isNotEmpty()) {
             list.removeAll(dead.toSet())
+            onPresenceChanged()
         }
     }
 

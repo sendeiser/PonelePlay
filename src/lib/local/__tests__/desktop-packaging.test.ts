@@ -874,4 +874,62 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
       }
     });
   });
+
+  describe("/api/mobile/version runtime APK URL & v1.0.0 metadata", () => {
+    it("returns local LAN apkUrl in local runtime and netlify apkUrl in cloud runtime", async () => {
+      const prevRuntime = process.env.PONELEPLAY_RUNTIME;
+      const prevPublicRuntime = process.env.NEXT_PUBLIC_PONELEPLAY_RUNTIME;
+      const prevLanIp = process.env.PONELEPLAY_LAN_IP;
+      const prevPort = process.env.PORT;
+
+      try {
+        const { GET } = await import("../../../app/api/mobile/version/route");
+
+        process.env.PONELEPLAY_RUNTIME = "local";
+        process.env.PONELEPLAY_LAN_IP = "192.168.1.50";
+        process.env.PORT = "3000";
+
+        const localReq = new NextRequest("http://127.0.0.1:3000/api/mobile/version", {
+          headers: { host: "127.0.0.1:3000" },
+        });
+        const localRes = await GET(localReq);
+        const localBody = (await localRes.json()) as {
+          ok: boolean;
+          versionCode: number;
+          versionName: string;
+          apkUrl: string;
+        };
+        expect(localBody.ok).toBe(true);
+        expect(localBody.versionCode).toBe(1);
+        expect(localBody.versionName).toBe("1.0.0");
+        expect(localBody.apkUrl).toBe("http://192.168.1.50:3000/poneleplay-mobile-server.apk");
+
+        process.env.PONELEPLAY_RUNTIME = "cloud";
+        delete process.env.NEXT_PUBLIC_PONELEPLAY_RUNTIME;
+        const cloudReq = new NextRequest("https://poneleplay.netlify.app/api/mobile/version", {
+          headers: { host: "poneleplay.netlify.app" },
+        });
+        const cloudRes = await GET(cloudReq);
+        const cloudBody = (await cloudRes.json()) as {
+          ok: boolean;
+          versionCode: number;
+          versionName: string;
+          apkUrl: string;
+        };
+        expect(cloudBody.ok).toBe(true);
+        expect(cloudBody.versionCode).toBe(1);
+        expect(cloudBody.versionName).toBe("1.0.0");
+        expect(cloudBody.apkUrl).toBe("https://poneleplay.netlify.app/poneleplay-mobile-server.apk");
+      } finally {
+        if (prevRuntime === undefined) delete process.env.PONELEPLAY_RUNTIME;
+        else process.env.PONELEPLAY_RUNTIME = prevRuntime;
+        if (prevPublicRuntime === undefined) delete process.env.NEXT_PUBLIC_PONELEPLAY_RUNTIME;
+        else process.env.NEXT_PUBLIC_PONELEPLAY_RUNTIME = prevPublicRuntime;
+        if (prevLanIp === undefined) delete process.env.PONELEPLAY_LAN_IP;
+        else process.env.PONELEPLAY_LAN_IP = prevLanIp;
+        if (prevPort === undefined) delete process.env.PORT;
+        else process.env.PORT = prevPort;
+      }
+    });
+  });
 });

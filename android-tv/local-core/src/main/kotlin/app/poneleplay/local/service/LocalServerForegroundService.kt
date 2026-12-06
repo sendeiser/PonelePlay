@@ -3,6 +3,7 @@ package app.poneleplay.local.service
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -14,6 +15,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import java.util.concurrent.atomic.AtomicBoolean
 import app.poneleplay.local.audio.AndroidAudioFxController
 import app.poneleplay.local.auth.LocalAuthService
 import app.poneleplay.local.db.AndroidSqliteDriver
@@ -45,7 +47,10 @@ data class LocalServerStatus(
     val machineId: String = "",
     val licenseStatus: String = "trial",
     val remainingDays: Int = 7,
-    val error: String? = null
+    val error: String? = null,
+    val connectedTvs: Int = 0,
+    val connectedGuests: Int = 0,
+    val hostRole: String = "android-tv"
 )
 
 class LocalServerForegroundService : Service() {
@@ -60,6 +65,10 @@ class LocalServerForegroundService : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
     private var nsdManager: NsdManager? = null
     private var nsdRegistrationListener: NsdManager.RegistrationListener? = null
+    private val booted = AtomicBoolean(false)
+    private var syncEngineRef: LocalSyncRoomEngine? = null
+    private var currentHostRole: String = "android-tv"
+    private var currentServiceName: String = "PonelePlay Local TV"
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -68,15 +77,27 @@ class LocalServerForegroundService : Service() {
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification("Iniciando servidor local PonelePlay..."))
         acquireLocks()
-        serviceScope.launch {
-            bootLocalServer()
-        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_REFRESH -> {
+                serviceScope.launch {
+                    refreshStatusSnapshot()
+                }
+                return START_STICKY
+            }
+        }
+        if (booted.compareAndSet(false, true)) {
+            currentHostRole = intent?.getStringExtra(EXTRA_HOST_ROLE)?.ifBlank { "android-tv" } ?: "android-tv"
+            currentServiceName = intent?.getStringExtra(EXTRA_SERVICE_NAME)?.ifBlank { "PonelePlay Local TV" } ?: "PonelePlay Local TV"
+            serviceScope.launch {
+                bootLocalServer()
+            }
         }
         return START_STICKY
     }
@@ -88,7 +109,7 @@ class LocalServerForegroundService : Service() {
             val machineId = MachineIdProvider.getOrCreateMachineId(applicationContext)
             val lic = LocalLicenseService(dbDriver, machineId).apply { ensureInitialized() }
             val auth = LocalAuthService(dbDriver)
-            val syncEngine = LocalSyncRoomEngine()
+            val syncEngine = LocalSyncRoomEngine(onPresenceChanged = { refreshStatusSnapshot() })
             val yt = YouTubeSearchService(dbDriver)
             val repo = LocalVenueRepository(dbDriver, lic)
             val fx = AndroidAudioFxController()
@@ -107,7 +128,8 @@ class LocalServerForegroundService : Service() {
                     }
                 },
                 onEqChanged = { eqCfg -> fx.apply(eqCfg) },
-                onServerEvent = { refreshStatusSnapshot() }
+                onServerEvent = { refreshStatusSnapshot() },
+                hostPlatform = currentHostRole
             )
 
             val port = srv.start()
@@ -116,18 +138,16 @@ class LocalServerForegroundService : Service() {
             authService = auth
             licenseService = lic
             audioFx = fx
+            syncEngineRef = syncEngine
 
             fx.apply(repo.getEqConfig())
             registerMdnsService(port)
             refreshStatusSnapshot()
-
-            val lanIp = LanNetworkHelper.detectPreferredLanIp()
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.notify(NOTIFICATION_ID, buildNotification("Activo en http://$lanIp:$port/panel"))
         } catch (ex: Exception) {
             Log.e(TAG, "Error booting local server", ex)
             _status.value = LocalServerStatus(
                 running = false,
+                hostRole = currentHostRole,
                 error = ex.message ?: "Error al iniciar servidor local"
             )
         }
@@ -141,6 +161,7 @@ class LocalServerForegroundService : Service() {
         val port = srv.boundPort
         val venue = auth.getPrimaryVenueInfo()
         val licInfo = lic.getStatus()
+        val (tvs, guests) = syncEngineRef?.getTotalConnectedCounts() ?: (0 to 0)
         _status.value = LocalServerStatus(
             running = true,
             port = port,
@@ -152,22 +173,29 @@ class LocalServerForegroundService : Service() {
             machineId = lic.machineId,
             licenseStatus = licInfo.status,
             remainingDays = licInfo.remainingDays,
-            error = null
+            error = null,
+            connectedTvs = tvs,
+            connectedGuests = guests,
+            hostRole = currentHostRole
         )
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIFICATION_ID, buildNotification("Activo en http://$lanIp:$port/panel"))
+        } catch (_: Throwable) {}
     }
 
     private fun registerMdnsService(port: Int) {
         try {
             val mgr = applicationContext.getSystemService(Context.NSD_SERVICE) as NsdManager
             val info = NsdServiceInfo().apply {
-                serviceName = "PonelePlay Local TV"
+                serviceName = currentServiceName
                 serviceType = "_poneleplay._tcp."
                 setPort(port)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                     setAttribute("mode", "local")
                     setAttribute("version", "3.5.0")
                     setAttribute("port", port.toString())
-                    setAttribute("host", "android-tv")
+                    setAttribute("host", currentHostRole)
                 }
             }
             val listener = object : NsdManager.RegistrationListener {
@@ -228,11 +256,18 @@ class LocalServerForegroundService : Service() {
     }
 
     private fun buildNotification(text: String): Notification {
+        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+        val contentIntent = launchIntent?.let {
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+            PendingIntent.getActivity(this, 0, it, flags)
+        }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("PonelePlay Local")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setOngoing(true)
+            .apply { if (contentIntent != null) setContentIntent(contentIntent) }
             .build()
     }
 
@@ -241,17 +276,35 @@ class LocalServerForegroundService : Service() {
         private const val CHANNEL_ID = "poneleplay_local_server"
         private const val NOTIFICATION_ID = 3501
         private const val ACTION_STOP = "app.poneleplay.local.STOP"
+        const val ACTION_REFRESH = "app.poneleplay.local.REFRESH"
+        const val EXTRA_HOST_ROLE = "app.poneleplay.local.HOST_ROLE"
+        const val EXTRA_SERVICE_NAME = "app.poneleplay.local.SERVICE_NAME"
 
         private val _status = MutableStateFlow(LocalServerStatus())
         val status: StateFlow<LocalServerStatus> = _status.asStateFlow()
 
-        fun start(context: Context) {
-            val intent = Intent(context, LocalServerForegroundService::class.java)
+        fun start(
+            context: Context,
+            hostRole: String = "android-tv",
+            serviceName: String = "PonelePlay Local TV"
+        ) {
+            val intent = Intent(context, LocalServerForegroundService::class.java).apply {
+                putExtra(EXTRA_HOST_ROLE, hostRole)
+                putExtra(EXTRA_SERVICE_NAME, serviceName)
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {
                 context.startService(intent)
             }
+        }
+
+        fun refresh(context: Context) {
+            if (!status.value.running) return
+            val intent = Intent(context, LocalServerForegroundService::class.java).apply {
+                action = ACTION_REFRESH
+            }
+            context.startService(intent)
         }
 
         fun stop(context: Context) {
