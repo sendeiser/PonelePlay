@@ -249,4 +249,102 @@ class LocalHttpServerIntegrationTest {
             driver.close()
         }
     }
+
+    @Test
+    fun partyModeDuelRouletteSkipVoteAndDedicationWorkEndToEnd() {
+        val driver = JdbcSqliteDriver()
+        val license = LocalLicenseService(driver, "e".repeat(64)).apply { ensureInitialized() }
+        val auth = LocalAuthService(driver)
+        val repo = LocalVenueRepository(driver, license)
+        val sync = LocalSyncRoomEngine()
+        val yt = YouTubeSearchService(driver)
+
+        val server = LocalHttpServer(
+            authService = auth,
+            licenseService = license,
+            repo = repo,
+            youtubeSearch = yt,
+            syncEngine = sync,
+            assetLoader = { path -> "<html><body>$path</body></html>".toByteArray() }
+        )
+
+        val port = server.start(preferredPorts = emptyList(), bindPort = null)
+        assertTrue(port > 0)
+        val base = "http://127.0.0.1:$port"
+
+        try {
+            val (setupCode, setupRes) = postJson(
+                "$base/api/local/auth",
+                JSONObject()
+                    .put("action", "setup")
+                    .put("venueName", "Fiesta Salon")
+                    .put("email", "fiesta@local.com")
+                    .put("password", "secret1234")
+            )
+            assertEquals(200, setupCode)
+            val opToken = setupRes.getString("token")
+            val slug = setupRes.getJSONObject("user").getString("venueSlug")
+
+            // 1. TV version endpoint responds locally with v17
+            val (verCode, verJson) = getJson("$base/api/tv/version")
+            assertEquals(200, verCode)
+            assertEquals(17, verJson.getInt("versionCode"))
+
+            // 2. Switch to Party Mode with 1-vote skip threshold
+            val (cfgCode, cfgJson) = postJson(
+                "$base/api/panel/party/$slug/config",
+                JSONObject()
+                    .put("venueType", "party")
+                    .put("partyMode", "hybrid_turbo")
+                    .put("votesPerGuest", 0)
+                    .put("skipVoteEnabled", true)
+                    .put("skipVotesThreshold", 1),
+                opToken
+            )
+            assertEquals(200, cfgCode)
+            assertEquals("party", cfgJson.getJSONObject("partyConfig").getString("venueType"))
+
+            // 3. Play track1 + queue track2 & track3
+            val track1 = JSONObject().put("title", "Tema 1").put("artist", "Artista 1").put("youtubeVideoId", "aaa11122233")
+            val track2 = JSONObject().put("title", "Tema 2").put("artist", "Artista 2").put("youtubeVideoId", "bbb11122233")
+            val track3 = JSONObject().put("title", "Tema 3").put("artist", "Artista 3").put("youtubeVideoId", "ccc11122233")
+            assertEquals(200, postJson("$base/api/playback/command", JSONObject().put("slug", slug).put("command", "play_now").put("payload", JSONObject().put("track", track1)), opToken).first)
+            assertEquals(200, postJson("$base/api/playback/command", JSONObject().put("slug", slug).put("command", "enqueue").put("payload", JSONObject().put("track", track2)), opToken).first)
+            assertEquals(200, postJson("$base/api/playback/command", JSONObject().put("slug", slug).put("command", "enqueue").put("payload", JSONObject().put("track", track3)), opToken).first)
+
+            // 4. Guest join, launch duel, vote A, resolve duel
+            val (_, guestRes) = postJson("$base/api/guest/$slug/join", JSONObject().put("displayName", "Santi"))
+            val gToken = guestRes.getString("token")
+
+            val (duelLaunchCode, _) = postJson("$base/api/panel/party/$slug/duel", JSONObject().put("durationSeconds", 30), opToken)
+            assertEquals(200, duelLaunchCode)
+            val (duelVoteCode, duelVoteJson) = postJson("$base/api/guest/$slug/duel-vote", JSONObject().put("token", gToken).put("choice", "A"))
+            assertEquals(200, duelVoteCode)
+            assertEquals(1, duelVoteJson.getJSONObject("activeDuel").getInt("votesA"))
+
+            val (resDuelCode, resDuelJson) = postJson("$base/api/panel/party/$slug/duel", JSONObject().put("action", "resolve"), opToken)
+            assertEquals(200, resDuelCode)
+            assertEquals("Tema 2", resDuelJson.getJSONObject("winner").getString("title"))
+
+            // 5. Roulette + live dedication appear in TV feed
+            assertEquals(200, postJson("$base/api/panel/party/$slug/roulette", JSONObject(), opToken).first)
+            assertEquals(200, postJson("$base/api/panel/party/$slug/dedication", JSONObject().put("guestName", "DJ").put("message", "Feliz Cumple!").put("style", "gold"), opToken).first)
+
+            val (_, feedMid) = getJson("$base/api/tv/$slug")
+            assertTrue(!feedMid.isNull("activeRoulette"))
+            assertEquals("Feliz Cumple!", feedMid.getJSONObject("liveDedication").getString("message"))
+
+            // 6. Guest vote-to-skip with threshold=1 auto-skips Tema 1 -> Tema 2
+            val (skipCode, skipJson) = postJson("$base/api/guest/$slug/skip-vote", JSONObject().put("token", gToken))
+            assertEquals(200, skipCode)
+            assertTrue(skipJson.getBoolean("passed"))
+
+            val (_, feedAfter) = getJson("$base/api/tv/$slug")
+            assertEquals("Tema 2", feedAfter.getJSONObject("nowPlaying").getString("title"))
+            assertTrue(feedAfter.isNull("activeSkipVote"))
+        } finally {
+            server.stop()
+            driver.close()
+        }
+    }
 }

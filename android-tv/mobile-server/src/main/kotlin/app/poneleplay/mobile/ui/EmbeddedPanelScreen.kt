@@ -161,10 +161,10 @@ fun EmbeddedPanelScreen(
                     settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
-                        databaseEnabled = true
                         mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                        useWideViewPort = true
-                        loadWithOverviewMode = true
+                        useWideViewPort = false
+                        loadWithOverviewMode = false
+                        textZoom = 100
                     }
                     val cm = CookieManager.getInstance()
                     cm.setAcceptCookie(true)

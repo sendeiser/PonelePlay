@@ -52,7 +52,7 @@ class LocalHttpServer(
     private val assetLoader: (String) -> ByteArray?,
     private val onEqChanged: (AudioEqConfig) -> Unit = {},
     private val onServerEvent: () -> Unit = {},
-    private val appVersion: String = "3.5.0",
+    private val appVersion: String = "3.5.1",
     private val hostPlatform: String = "android-tv"
 ) {
     private var engine: EmbeddedServer<*, *>? = null
@@ -92,6 +92,18 @@ class LocalHttpServer(
                             .put("mode", "local")
                             .put("version", appVersion)
                             .put("port", boundPort)
+                    )
+                }
+
+                get("/api/tv/version") {
+                    call.respondJson(
+                        JSONObject()
+                            .put("ok", true)
+                            .put("versionCode", 17)
+                            .put("versionName", "3.5.1")
+                            .put("apkUrl", "https://poneleplay.netlify.app/tv.apk")
+                            .put("releaseNotes", "Android TV v3.5.1: diálogos más amplios en TV, Modo Fiesta completo y controles ampliados de Cabina.")
+                            .put("mandatory", false)
                     )
                 }
 
@@ -420,6 +432,141 @@ class LocalHttpServer(
                     }
                 }
 
+                // ==================== PARTY & KARAOKE CONTROLS ====================
+
+                post("/api/panel/party/{slug}/config") {
+                    requireOperator(call) ?: return@post
+                    val slug = call.parameters["slug"].orEmpty()
+                    try {
+                        val body = JSONObject(call.receiveText())
+                        val updated = repo.updatePartyConfig(slug, body)
+                        val feed = repo.buildTvFeedJson(slug, requestBaseUrl(call), boundPort)
+                        CoroutineScope(Dispatchers.IO).launch {
+                            syncEngine.broadcastTvFeed(slug, feed)
+                        }
+                        call.respondJson(JSONObject().put("ok", true).put("partyConfig", updated))
+                    } catch (ex: LocalVenueException) {
+                        call.respondError(ex.statusCode, ex.code, ex.message)
+                    }
+                }
+
+                post("/api/panel/party/{slug}/reload-votes") {
+                    requireOperator(call) ?: return@post
+                    val slug = call.parameters["slug"].orEmpty()
+                    try {
+                        val res = repo.reloadAllGuestVotes(slug)
+                        call.respondJson(res)
+                    } catch (ex: LocalVenueException) {
+                        call.respondError(ex.statusCode, ex.code, ex.message)
+                    }
+                }
+
+                post("/api/panel/party/{slug}/duel") {
+                    requireOperator(call) ?: return@post
+                    val slug = call.parameters["slug"].orEmpty()
+                    try {
+                        val body = JSONObject(call.receiveText())
+                        val res = if (body.optString("action") == "resolve") {
+                            repo.resolvePartyDuel(slug)
+                        } else {
+                            repo.launchPartyDuel(slug, body.optInt("durationSeconds", 30))
+                        }
+                        val feed = repo.buildTvFeedJson(slug, requestBaseUrl(call), boundPort)
+                        CoroutineScope(Dispatchers.IO).launch {
+                            syncEngine.broadcastTvFeed(slug, feed)
+                        }
+                        call.respondJson(res)
+                    } catch (ex: LocalVenueException) {
+                        call.respondError(ex.statusCode, ex.code, ex.message)
+                    }
+                }
+
+                post("/api/panel/party/{slug}/roulette") {
+                    requireOperator(call) ?: return@post
+                    val slug = call.parameters["slug"].orEmpty()
+                    try {
+                        val res = repo.triggerPartyRoulette(slug)
+                        val feed = repo.buildTvFeedJson(slug, requestBaseUrl(call), boundPort)
+                        CoroutineScope(Dispatchers.IO).launch {
+                            syncEngine.broadcastTvFeed(slug, feed)
+                        }
+                        call.respondJson(res)
+                    } catch (ex: LocalVenueException) {
+                        call.respondError(ex.statusCode, ex.code, ex.message)
+                    }
+                }
+
+                post("/api/panel/party/{slug}/clear") {
+                    requireOperator(call) ?: return@post
+                    val slug = call.parameters["slug"].orEmpty()
+                    try {
+                        val res = repo.clearPartyGames(slug)
+                        val feed = repo.buildTvFeedJson(slug, requestBaseUrl(call), boundPort)
+                        CoroutineScope(Dispatchers.IO).launch {
+                            syncEngine.broadcastTvFeed(slug, feed)
+                        }
+                        call.respondJson(res)
+                    } catch (ex: LocalVenueException) {
+                        call.respondError(ex.statusCode, ex.code, ex.message)
+                    }
+                }
+
+                post("/api/panel/party/{slug}/dedication") {
+                    requireOperator(call) ?: return@post
+                    val slug = call.parameters["slug"].orEmpty()
+                    try {
+                        val body = JSONObject(call.receiveText())
+                        val ded = repo.sendLiveDedication(
+                            slug = slug,
+                            guestName = body.optString("guestName", "Cabina DJ").ifBlank { "Cabina DJ" },
+                            messageRaw = body.optString("message", ""),
+                            styleRaw = body.optString("style", "neon"),
+                            repeats = body.optInt("repeats", 2)
+                        )
+                        val ev = JSONObject()
+                            .put("type", "live_dedication")
+                            .put("guestName", ded.opt("guestName") ?: JSONObject.NULL)
+                            .put("dedication", ded.getString("message"))
+                            .put("style", ded.getString("style"))
+                            .put("repeats", ded.getInt("repeats"))
+                        val feed = repo.buildTvFeedJson(slug, requestBaseUrl(call), boundPort)
+                        CoroutineScope(Dispatchers.IO).launch {
+                            syncEngine.broadcastPartyEvent(slug, ev)
+                            syncEngine.broadcastTvFeed(slug, feed)
+                        }
+                        call.respondJson(JSONObject().put("ok", true).put("liveDedication", ded))
+                    } catch (ex: LocalVenueException) {
+                        call.respondError(ex.statusCode, ex.code, ex.message)
+                    }
+                }
+
+                post("/api/panel/karaoke/{slug}") {
+                    requireOperator(call) ?: return@post
+                    val slug = call.parameters["slug"].orEmpty()
+                    val body = JSONObject(call.receiveText())
+                    val action = body.optString("action", "")
+                    when (action) {
+                        "override" -> {
+                            val rawMode = body.optString("mode", "auto").trim()
+                            val mode = if (rawMode in setOf("auto", "force_video", "force_lyrics", "off")) rawMode else "auto"
+                            val ev = JSONObject().put("type", "karaoke_override").put("mode", mode)
+                            CoroutineScope(Dispatchers.IO).launch {
+                                syncEngine.broadcastPartyEvent(slug, ev)
+                            }
+                            call.respondJson(JSONObject().put("ok", true).put("mode", mode))
+                        }
+                        "offset" -> {
+                            val offsetSec = body.optDouble("offsetSec", 0.0).coerceIn(-15.0, 15.0)
+                            val ev = JSONObject().put("type", "karaoke_offset").put("offsetSec", offsetSec)
+                            CoroutineScope(Dispatchers.IO).launch {
+                                syncEngine.broadcastPartyEvent(slug, ev)
+                            }
+                            call.respondJson(JSONObject().put("ok", true).put("offsetSec", offsetSec))
+                        }
+                        else -> call.respondError(400, "INVALID_ACTION", "Acción de karaoke inválida.")
+                    }
+                }
+
                 // ==================== GUEST ENDPOINTS ====================
 
                 get("/api/guest/{slug}") {
@@ -461,13 +608,90 @@ class LocalHttpServer(
                         val res = repo.castGuestVote(
                             slug = slug,
                             participantToken = body.optString("token", ""),
-                            itemId = body.optString("itemId", "")
+                            itemId = body.optString("itemId", ""),
+                            isTurbo = body.optBoolean("turbo", false)
                         )
                         val feed = repo.buildTvFeedJson(slug, requestBaseUrl(call), boundPort)
                         CoroutineScope(Dispatchers.IO).launch {
                             syncEngine.broadcastTvFeed(slug, feed)
                         }
                         call.respondJson(res)
+                    } catch (ex: LocalVenueException) {
+                        call.respondError(ex.statusCode, ex.code, ex.message)
+                    }
+                }
+
+                post("/api/guest/{slug}/duel-vote") {
+                    val slug = call.parameters["slug"].orEmpty()
+                    try {
+                        val body = JSONObject(call.receiveText())
+                        val res = repo.votePartyDuel(
+                            slug = slug,
+                            participantToken = body.optString("token", ""),
+                            choiceRaw = body.optString("choice", "")
+                        )
+                        val feed = repo.buildTvFeedJson(slug, requestBaseUrl(call), boundPort)
+                        CoroutineScope(Dispatchers.IO).launch {
+                            syncEngine.broadcastTvFeed(slug, feed)
+                        }
+                        call.respondJson(res)
+                    } catch (ex: LocalVenueException) {
+                        call.respondError(ex.statusCode, ex.code, ex.message)
+                    }
+                }
+
+                post("/api/guest/{slug}/skip-vote") {
+                    val slug = call.parameters["slug"].orEmpty()
+                    try {
+                        val body = JSONObject(call.receiveText())
+                        val res = repo.voteSkipCurrentTrack(
+                            slug = slug,
+                            participantToken = body.optString("token", "")
+                        )
+                        val feed = repo.buildTvFeedJson(slug, requestBaseUrl(call), boundPort)
+                        val anchor = if (res.optBoolean("passed", false)) repo.buildAnchorJson(slug) else null
+                        CoroutineScope(Dispatchers.IO).launch {
+                            if (anchor != null) {
+                                syncEngine.broadcastPartyEvent(slug, JSONObject().put("type", "party_skip_vote_passed"))
+                                syncEngine.broadcastAnchor(slug, anchor, forceSeek = true)
+                            }
+                            syncEngine.broadcastTvFeed(slug, feed)
+                        }
+                        call.respondJson(res)
+                    } catch (ex: LocalVenueException) {
+                        call.respondError(ex.statusCode, ex.code, ex.message)
+                    }
+                }
+
+                post("/api/guest/{slug}/dedication") {
+                    val slug = call.parameters["slug"].orEmpty()
+                    try {
+                        val body = JSONObject(call.receiveText())
+                        val p = repo.getParticipantByToken(slug, body.optString("token", ""))
+                            ?: throw LocalVenueException(401, "INVALID_PARTICIPANT", "Ingresá tu nombre primero.")
+                        val cfg = repo.getPartyConfig(slug)
+                        if (!cfg.optBoolean("allowDedications", true)) {
+                            throw LocalVenueException(403, "DEDICATIONS_DISABLED", "Las dedicatorias están desactivadas.")
+                        }
+                        val ded = repo.sendLiveDedication(
+                            slug = slug,
+                            guestName = p["display_name"] as? String,
+                            messageRaw = body.optString("message", ""),
+                            styleRaw = body.optString("style", cfg.optString("dedicationStyle", "neon")),
+                            repeats = cfg.optInt("dedicationRepeats", 2)
+                        )
+                        val ev = JSONObject()
+                            .put("type", "live_dedication")
+                            .put("guestName", ded.opt("guestName") ?: JSONObject.NULL)
+                            .put("dedication", ded.getString("message"))
+                            .put("style", ded.getString("style"))
+                            .put("repeats", ded.getInt("repeats"))
+                        val feed = repo.buildTvFeedJson(slug, requestBaseUrl(call), boundPort)
+                        CoroutineScope(Dispatchers.IO).launch {
+                            syncEngine.broadcastPartyEvent(slug, ev)
+                            syncEngine.broadcastTvFeed(slug, feed)
+                        }
+                        call.respondJson(JSONObject().put("ok", true).put("liveDedication", ded))
                     } catch (ex: LocalVenueException) {
                         call.respondError(ex.statusCode, ex.code, ex.message)
                     }

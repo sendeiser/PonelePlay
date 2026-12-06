@@ -19,6 +19,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import app.poneleplay.tv.TVButton
 import app.poneleplay.tv.updater.AppUpdateInfo
 
@@ -52,14 +53,18 @@ fun TvUpdateDialog(
         } catch (_: Exception) {}
     }
 
-    Dialog(onDismissRequest = {
-        if (state !is UpdateDialogState.Downloading) {
-            onDismiss()
-        }
-    }) {
+    Dialog(
+        onDismissRequest = {
+            if (state !is UpdateDialogState.Downloading) {
+                onDismiss()
+            }
+        },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Box(
             modifier = Modifier
-                .width(560.dp)
+                .fillMaxWidth(0.72f)
+                .widthIn(max = 680.dp)
                 .background(Color(0xFF0F1424), RoundedCornerShape(20.dp))
                 .border(2.dp, Color(0xFF3B4970), RoundedCornerShape(20.dp))
                 .padding(28.dp)

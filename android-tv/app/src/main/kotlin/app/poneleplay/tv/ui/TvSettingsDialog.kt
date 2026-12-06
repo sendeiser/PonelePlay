@@ -19,6 +19,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import app.poneleplay.tv.TVButton
 import app.poneleplay.tv.sync.SyncStatusState
 import app.poneleplay.tv.sync.SyncTransportMode
@@ -62,10 +63,15 @@ fun TvSettingsDialog(
         } catch (_: Exception) {}
     }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Box(
             modifier = Modifier
-                .width(560.dp)
+                .fillMaxWidth(0.76f)
+                .widthIn(max = 720.dp)
+                .heightIn(max = 520.dp)
                 .background(Color(0xFF0F1424), RoundedCornerShape(20.dp))
                 .border(2.dp, Color(0xFF3B4970), RoundedCornerShape(20.dp))
                 .padding(24.dp)

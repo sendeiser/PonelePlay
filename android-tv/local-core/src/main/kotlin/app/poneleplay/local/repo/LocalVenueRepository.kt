@@ -255,20 +255,35 @@ class LocalVenueRepository(
             }
         }
 
+        val cfg = parsePartyConfig(venue, nowMs)
+        val curItemId = curTrack?.optString("itemId", "").orEmpty()
+        val curTrackId = curTrack?.optString("trackId", "").orEmpty()
+        val publicCfg = JSONObject(cfg.toString()).apply {
+            remove("activeDuel")
+            remove("activeRoulette")
+            remove("activeSkipVote")
+            remove("liveDedication")
+        }
+        val activeDuelOut = cfg.optJSONObject("activeDuel")?.let { d ->
+            JSONObject(d.toString()).apply { remove("voters") }
+        }
+        val activeRouletteOut = cfg.optJSONObject("activeRoulette")
+        val rawSkip = cfg.optJSONObject("activeSkipVote")
+        val activeSkipOut = if (rawSkip != null && curTrack != null) {
+            val sTid = rawSkip.optString("trackId", "")
+            if (sTid.isNotEmpty() && (sTid == curItemId || sTid == curTrackId)) rawSkip else null
+        } else null
+        val liveDedOut = cfg.optJSONObject("liveDedication")
+
         return JSONObject().apply {
             put("ok", true)
             put("venue", JSONObject().apply {
                 put("id", venueId)
                 put("name", venue.reqStr("name"))
                 put("slug", venue.reqStr("slug"))
-                put("venueType", venue.reqStr("venue_type", "bar"))
+                put("venueType", cfg.optString("venueType", "bar"))
             })
-            put("partyConfig", JSONObject().apply {
-                put("venueType", venue.reqStr("venue_type", "bar"))
-                put("partyMode", "bar")
-                put("votesPerGuest", 3)
-                put("minVotesToQueue", 1)
-            })
+            put("partyConfig", publicCfg)
             put("isOpen", nightId != null)
             put("playback", JSONObject().apply {
                 put("isPaused", playRow.boolVal("is_paused", false))
@@ -289,10 +304,10 @@ class LocalVenueRepository(
             if (nowPlayingObj != null) put("nowPlaying", nowPlayingObj) else put("nowPlaying", JSONObject.NULL)
             put("queue", queueArr)
             put("proposals", JSONArray())
-            put("activeDuel", JSONObject.NULL)
-            put("activeRoulette", JSONObject.NULL)
-            put("activeSkipVote", JSONObject.NULL)
-            put("liveDedication", JSONObject.NULL)
+            if (activeDuelOut != null) put("activeDuel", activeDuelOut) else put("activeDuel", JSONObject.NULL)
+            if (activeRouletteOut != null) put("activeRoulette", activeRouletteOut) else put("activeRoulette", JSONObject.NULL)
+            if (activeSkipOut != null) put("activeSkipVote", activeSkipOut) else put("activeSkipVote", JSONObject.NULL)
+            if (liveDedOut != null) put("liveDedication", liveDedOut) else put("liveDedication", JSONObject.NULL)
             put("clientUrl", "${baseUrl.trimEnd('/')}/p/${venue.reqStr("slug")}")
             put("syncConfig", JSONObject().apply {
                 put("cloudWsUrl", JSONObject.NULL)
@@ -364,7 +379,12 @@ class LocalVenueRepository(
                 "mute" -> isMuted = true
                 "unmute" -> isMuted = false
                 "toggle_mute" -> isMuted = !isMuted
-                "set_tv_mute" -> tvMuted = payload.optBoolean("tvMuted", !tvMuted)
+                "set_tv_mute" -> tvMuted = when {
+                    payload.has("tvMuted") -> payload.optBoolean("tvMuted", !tvMuted)
+                    payload.has("muted") -> payload.optBoolean("muted", !tvMuted)
+                    else -> !tvMuted
+                }
+                "toggle_tv_mute" -> tvMuted = !tvMuted
                 "set_karaoke_mode" -> karaoke = if (payload.has("enabled")) payload.optBoolean("enabled", karaoke) else !karaoke
                 "play_now" -> {
                     val incoming = payload.optJSONObject("track") ?: JSONObject()
@@ -372,6 +392,7 @@ class LocalVenueRepository(
                     if (title.isEmpty()) throw LocalVenueException(400, "INVALID_TRACK", "Falta título de canción.")
                     val trackId = upsertTrack(venueId, incoming, nowIso)
                     val itemId = activateQueueItemAsPlaying(venueId, nightId, trackId, incoming.optString("itemId", ""), incoming, nowIso)
+                    clearActiveSkipVote(venueId)
                     paused = false
                     seekSeq += 1L
                     forceSeek = true
@@ -429,6 +450,7 @@ class LocalVenueRepository(
                         "UPDATE queue_items SET status = 'played', ended_at = ? WHERE night_session_id = ? AND status = 'playing'",
                         listOf(nowIso, nightId)
                     )
+                    clearActiveSkipVote(venueId)
                     val nextRow = driver.queryOne(
                         """
                         SELECT q.*, t.title, t.artist, t.source, t.duration_seconds, t.youtube_video_id, t.storage_path, t.thumbnail_url
@@ -533,6 +555,13 @@ class LocalVenueRepository(
         val venueId = venue.reqStr("id")
         val nowIso = Instant.ofEpochMilli(nowMs).toString()
         when (action) {
+            "clear_queue" -> {
+                val nightId = ensureOpenNight(venueId, nowMs)
+                driver.exec(
+                    "UPDATE queue_items SET status = 'skipped', ended_at = ? WHERE night_session_id = ? AND status = 'queued'",
+                    listOf(nowIso, nightId)
+                )
+            }
             "veto", "remove" -> {
                 driver.exec(
                     "UPDATE queue_items SET status = 'skipped', ended_at = ? WHERE id = ? AND venue_id = ?",
@@ -718,6 +747,12 @@ class LocalVenueRepository(
     fun joinGuest(slug: String, displayNameRaw: String, nowMs: Long = System.currentTimeMillis()): JSONObject {
         val venue = getVenueBySlug(slug) ?: throw LocalVenueException(404, "VENUE_NOT_FOUND", "Local no encontrado.")
         val venueId = venue.reqStr("id")
+        val cfg = parsePartyConfig(venue, nowMs)
+        val isParty = cfg.optString("venueType") == "party"
+        val votesPerGuest = cfg.optInt("votesPerGuest", 3)
+        val initialCredits = if (isParty) {
+            if (votesPerGuest > 0) votesPerGuest else 10
+        } else 3
         val nightId = ensureOpenNight(venueId, nowMs)
         val count = driver.queryOne(
             "SELECT COUNT(*) AS cnt FROM participants WHERE night_session_id = ?",
@@ -735,16 +770,16 @@ class LocalVenueRepository(
         driver.exec(
             """
             INSERT INTO participants (id, venue_id, night_session_id, display_name, credits, token, created_at)
-            VALUES (?, ?, ?, ?, 3, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """.trimIndent(),
-            listOf(id, venueId, nightId, name, token, nowIso)
+            listOf(id, venueId, nightId, name, initialCredits, token, nowIso)
         )
         return JSONObject().apply {
             put("ok", true)
             put("participantId", id)
             put("token", token)
             put("displayName", name)
-            put("credits", 3)
+            put("credits", initialCredits)
         }
     }
 
@@ -757,12 +792,49 @@ class LocalVenueRepository(
         )
     }
 
-    fun castGuestVote(slug: String, participantToken: String, itemId: String, nowMs: Long = System.currentTimeMillis()): JSONObject {
+    fun castGuestVote(
+        slug: String,
+        participantToken: String,
+        itemId: String,
+        isTurbo: Boolean = false,
+        nowMs: Long = System.currentTimeMillis()
+    ): JSONObject {
+        val venue = getVenueBySlug(slug) ?: throw LocalVenueException(404, "VENUE_NOT_FOUND", "Local no encontrado.")
         val p = getParticipantByToken(slug, participantToken)
             ?: throw LocalVenueException(401, "INVALID_PARTICIPANT", "Ingresá tu nombre primero.")
         val participantId = p.reqStr("id")
         val credits = p.intVal("credits", 0)
-        if (credits <= 0) {
+        val cfg = parsePartyConfig(venue, nowMs)
+        val isParty = cfg.optString("venueType") == "party"
+        val partyMode = cfg.optString("partyMode", "democratic")
+        val votesPerGuest = cfg.optInt("votesPerGuest", 3)
+        val unlimitedVotes = isParty && votesPerGuest == 0
+        val useTurbo = isTurbo && isParty && partyMode == "hybrid_turbo"
+        val nowIso = Instant.ofEpochMilli(nowMs).toString()
+
+        if (useTurbo) {
+            val cooldownSec = cfg.optInt("turboCooldownSeconds", 180).coerceIn(10, 600)
+            val kvKey = "turbo_$participantId"
+            val nextAllowedMs = driver.queryOne("SELECT value FROM local_app_kv WHERE key = ?", listOf(kvKey))
+                ?.str("value")?.toLongOrNull() ?: 0L
+            if (nextAllowedMs > nowMs) {
+                val waitSec = ((nextAllowedMs - nowMs) / 1000L).coerceAtLeast(1L)
+                throw LocalVenueException(429, "TURBO_COOLDOWN", "Esperá ${waitSec}s para volver a tirar un Fueguito Turbo.")
+            }
+            driver.withTransaction {
+                driver.exec(
+                    "UPDATE queue_items SET vote_count = vote_count + 3 WHERE id = ? AND status = 'queued'",
+                    listOf(itemId)
+                )
+                driver.exec(
+                    "INSERT OR REPLACE INTO local_app_kv (key, value, updated_at) VALUES (?, ?, ?)",
+                    listOf(kvKey, (nowMs + cooldownSec * 1000L).toString(), nowIso)
+                )
+            }
+            return JSONObject().put("ok", true).put("turbo", true).put("credits", credits)
+        }
+
+        if (!unlimitedVotes && credits <= 0) {
             throw LocalVenueException(400, "NO_CREDITS", "No tenés créditos suficientes para votar.")
         }
         val existing = driver.queryOne(
@@ -772,7 +844,6 @@ class LocalVenueRepository(
         if (existing != null) {
             throw LocalVenueException(409, "ALREADY_VOTED", "Ya votaste esta canción.")
         }
-        val nowIso = Instant.ofEpochMilli(nowMs).toString()
         driver.withTransaction {
             driver.exec(
                 "INSERT INTO votes (id, queue_item_id, participant_id, created_at) VALUES (?, ?, ?, ?)",
@@ -782,12 +853,15 @@ class LocalVenueRepository(
                 "UPDATE queue_items SET vote_count = vote_count + 1 WHERE id = ? AND status = 'queued'",
                 listOf(itemId)
             )
-            driver.exec(
-                "UPDATE participants SET credits = credits - 1 WHERE id = ?",
-                listOf(participantId)
-            )
+            if (!unlimitedVotes) {
+                driver.exec(
+                    "UPDATE participants SET credits = credits - 1 WHERE id = ?",
+                    listOf(participantId)
+                )
+            }
         }
-        return JSONObject().put("ok", true).put("credits", credits - 1)
+        val remaining = if (unlimitedVotes) credits else (credits - 1).coerceAtLeast(0)
+        return JSONObject().put("ok", true).put("credits", remaining)
     }
 
     fun proposeGuestTrack(
@@ -798,10 +872,14 @@ class LocalVenueRepository(
         isKaraoke: Boolean,
         nowMs: Long = System.currentTimeMillis()
     ): JSONObject {
+        val venue = getVenueBySlug(slug) ?: throw LocalVenueException(404, "VENUE_NOT_FOUND", "Local no encontrado.")
         val p = getParticipantByToken(slug, participantToken)
             ?: throw LocalVenueException(401, "INVALID_PARTICIPANT", "Ingresá tu nombre primero.")
         val credits = p.intVal("credits", 0)
-        if (credits <= 0) {
+        val cfg = parsePartyConfig(venue, nowMs)
+        val isParty = cfg.optString("venueType") == "party"
+        val unlimitedVotes = isParty && cfg.optInt("votesPerGuest", 3) == 0
+        if (!unlimitedVotes && credits <= 0) {
             throw LocalVenueException(400, "NO_CREDITS", "Necesitás al menos 1 crédito para proponer una canción.")
         }
         val venueId = p.reqStr("venue_id")
@@ -824,9 +902,12 @@ class LocalVenueRepository(
                     if (isKaraoke) 1 else 0, nowIso
                 )
             )
-            driver.exec("UPDATE participants SET credits = credits - 1 WHERE id = ?", listOf(p.reqStr("id")))
+            if (!unlimitedVotes) {
+                driver.exec("UPDATE participants SET credits = credits - 1 WHERE id = ?", listOf(p.reqStr("id")))
+            }
         }
-        return JSONObject().put("ok", true).put("itemId", itemId).put("credits", credits - 1)
+        val remaining = if (unlimitedVotes) credits else (credits - 1).coerceAtLeast(0)
+        return JSONObject().put("ok", true).put("itemId", itemId).put("credits", remaining)
     }
 
     fun generateVoteCode(slug: String, credits: Int = 5, maxUses: Int = 1, nowMs: Long = System.currentTimeMillis()): JSONObject {
@@ -909,6 +990,381 @@ class LocalVenueRepository(
         )
         return sanitized
     }
+
+    // ==================== PARTY MODE (FIESTA) ====================
+
+    private fun parsePartyConfig(venueRow: Map<String, Any?>, nowMs: Long = System.currentTimeMillis()): JSONObject {
+        val rawType = venueRow.str("venue_type")?.trim()?.lowercase().orEmpty()
+        val vType = if (rawType == "party") "party" else "bar"
+        val rawStr = venueRow.str("party_config")
+        val obj = if (!rawStr.isNullOrBlank()) {
+            try { JSONObject(rawStr) } catch (_: Exception) { JSONObject() }
+        } else JSONObject()
+
+        val resolvedType = when (obj.optString("venueType", "").trim().lowercase()) {
+            "party" -> "party"
+            "bar" -> "bar"
+            else -> vType
+        }
+        obj.put("venueType", resolvedType)
+        if (!obj.has("partyMode") || obj.optString("partyMode").isBlank()) {
+            obj.put("partyMode", if (resolvedType == "party") "hybrid_turbo" else "democratic")
+        }
+        if (!obj.has("votesPerGuest")) {
+            obj.put("votesPerGuest", if (resolvedType == "party") 0 else 3)
+        }
+        if (!obj.has("minVotesToQueue")) obj.put("minVotesToQueue", 1)
+        if (!obj.has("allowDedications")) obj.put("allowDedications", true)
+        if (!obj.has("dedicationStyle") || obj.optString("dedicationStyle").isBlank()) obj.put("dedicationStyle", "neon")
+        if (!obj.has("dedicationRepeats")) obj.put("dedicationRepeats", 2)
+        if (!obj.has("allowGuestKaraoke")) obj.put("allowGuestKaraoke", true)
+        if (!obj.has("turboCooldownSeconds")) obj.put("turboCooldownSeconds", 180)
+        if (!obj.has("skipVoteEnabled")) obj.put("skipVoteEnabled", true)
+        if (!obj.has("skipVotesThreshold")) obj.put("skipVotesThreshold", 3)
+
+        val duel = obj.optJSONObject("activeDuel")
+        if (duel != null) {
+            val endsAt = duel.optLong("endsAtMs", 0L)
+            if (endsAt in 1..nowMs) {
+                obj.remove("activeDuel")
+            }
+        }
+        val roul = obj.optJSONObject("activeRoulette")
+        if (roul != null) {
+            val started = roul.optLong("startedAtMs", 0L)
+            if (started > 0L && (nowMs - started) > 25_000L) {
+                obj.remove("activeRoulette")
+            }
+        }
+        val ded = obj.optJSONObject("liveDedication")
+        if (ded != null) {
+            val ts = ded.optLong("timestamp", 0L)
+            if (ts > 0L && (nowMs - ts) > 45_000L) {
+                obj.remove("liveDedication")
+            }
+        }
+        return obj
+    }
+
+    private fun savePartyConfigJson(venueId: String, venueType: String, cfg: JSONObject) {
+        val cleanType = if (venueType == "party") "party" else "bar"
+        cfg.put("venueType", cleanType)
+        driver.exec(
+            "UPDATE venues SET venue_type = ?, party_config = ? WHERE id = ?",
+            listOf(cleanType, cfg.toString(), venueId)
+        )
+    }
+
+    private fun clearActiveSkipVote(venueId: String) {
+        val row = driver.queryOne("SELECT id, venue_type, party_config FROM venues WHERE id = ?", listOf(venueId)) ?: return
+        val cfg = parsePartyConfig(row)
+        if (cfg.has("activeSkipVote")) {
+            cfg.remove("activeSkipVote")
+            savePartyConfigJson(venueId, cfg.optString("venueType", "bar"), cfg)
+        }
+    }
+
+    fun getPartyConfig(slug: String, nowMs: Long = System.currentTimeMillis()): JSONObject {
+        val venue = getVenueBySlug(slug) ?: throw LocalVenueException(404, "VENUE_NOT_FOUND", "Local no encontrado.")
+        return parsePartyConfig(venue, nowMs)
+    }
+
+    fun updatePartyConfig(slug: String, patch: JSONObject, nowMs: Long = System.currentTimeMillis()): JSONObject {
+        val venue = getVenueBySlug(slug) ?: throw LocalVenueException(404, "VENUE_NOT_FOUND", "Local no encontrado.")
+        val venueId = venue.reqStr("id")
+        val cfg = parsePartyConfig(venue, nowMs)
+        val prevType = cfg.optString("venueType", "bar")
+        val nextType = if (patch.has("venueType")) {
+            if (patch.optString("venueType").trim().lowercase() == "party") "party" else "bar"
+        } else prevType
+        cfg.put("venueType", nextType)
+
+        if (nextType != prevType && !patch.has("partyMode")) {
+            cfg.put("partyMode", if (nextType == "party") "hybrid_turbo" else "democratic")
+        }
+        if (nextType != prevType && !patch.has("votesPerGuest")) {
+            cfg.put("votesPerGuest", if (nextType == "party") 0 else 3)
+        }
+
+        if (patch.has("partyMode")) {
+            val pm = patch.optString("partyMode").trim()
+            if (pm in setOf("democratic", "hybrid_turbo", "party_games")) cfg.put("partyMode", pm)
+        }
+        if (patch.has("votesPerGuest")) {
+            cfg.put("votesPerGuest", patch.optInt("votesPerGuest", 0).coerceIn(0, 500))
+        }
+        if (patch.has("minVotesToQueue")) {
+            cfg.put("minVotesToQueue", patch.optInt("minVotesToQueue", 1).coerceIn(1, 100))
+        }
+        if (patch.has("allowDedications")) cfg.put("allowDedications", patch.optBoolean("allowDedications", true))
+        if (patch.has("dedicationStyle")) {
+            val st = patch.optString("dedicationStyle", "neon").trim().lowercase()
+            if (st in setOf("neon", "gold", "cyber", "minimal", "love")) cfg.put("dedicationStyle", st)
+        }
+        if (patch.has("dedicationRepeats")) cfg.put("dedicationRepeats", patch.optInt("dedicationRepeats", 2).coerceIn(0, 5))
+        if (patch.has("allowGuestKaraoke")) cfg.put("allowGuestKaraoke", patch.optBoolean("allowGuestKaraoke", true))
+        if (patch.has("turboCooldownSeconds")) cfg.put("turboCooldownSeconds", patch.optInt("turboCooldownSeconds", 180).coerceIn(10, 600))
+        if (patch.has("skipVoteEnabled")) cfg.put("skipVoteEnabled", patch.optBoolean("skipVoteEnabled", true))
+        if (patch.has("skipVotesThreshold")) cfg.put("skipVotesThreshold", patch.optInt("skipVotesThreshold", 3).coerceIn(1, 50))
+
+        savePartyConfigJson(venueId, nextType, cfg)
+        return cfg
+    }
+
+    fun reloadAllGuestVotes(slug: String, nowMs: Long = System.currentTimeMillis()): JSONObject {
+        val venue = getVenueBySlug(slug) ?: throw LocalVenueException(404, "VENUE_NOT_FOUND", "Local no encontrado.")
+        val venueId = venue.reqStr("id")
+        val cfg = parsePartyConfig(venue, nowMs)
+        val vpg = cfg.optInt("votesPerGuest", 0)
+        val target = if (vpg > 0) vpg else 10
+        val nightId = ensureOpenNight(venueId, nowMs)
+        driver.exec(
+            "UPDATE participants SET credits = MAX(credits, ?) WHERE night_session_id = ?",
+            listOf(target, nightId)
+        )
+        return JSONObject().put("ok", true).put("targetCredits", target)
+    }
+
+    fun launchPartyDuel(slug: String, durationSeconds: Int = 30, nowMs: Long = System.currentTimeMillis()): JSONObject {
+        val venue = getVenueBySlug(slug) ?: throw LocalVenueException(404, "VENUE_NOT_FOUND", "Local no encontrado.")
+        val venueId = venue.reqStr("id")
+        val nightId = ensureOpenNight(venueId, nowMs)
+        val rows = driver.query(
+            """
+            SELECT q.id AS item_id, t.title, t.artist
+            FROM queue_items q
+            JOIN tracks t ON t.id = q.track_id
+            WHERE q.night_session_id = ? AND q.status = 'queued'
+            ORDER BY (q.vote_count + q.boost_score) DESC, q.created_at ASC
+            LIMIT 2
+            """.trimIndent(),
+            listOf(nightId)
+        )
+        if (rows.size < 2) {
+            throw LocalVenueException(400, "NEED_TWO_TRACKS", "Necesitás al menos 2 canciones en cola para lanzar un Duelo 1v1.")
+        }
+        val dur = durationSeconds.coerceIn(10, 120)
+        val duel = JSONObject().apply {
+            put("duelId", MachineIdProvider.newUuid())
+            put("trackA", JSONObject().put("id", rows[0].reqStr("item_id")).put("title", rows[0].reqStr("title")).put("artist", rows[0].reqStr("artist")))
+            put("trackB", JSONObject().put("id", rows[1].reqStr("item_id")).put("title", rows[1].reqStr("title")).put("artist", rows[1].reqStr("artist")))
+            put("votesA", 0)
+            put("votesB", 0)
+            put("voters", JSONArray())
+            put("durationSeconds", dur)
+            put("startedAtMs", nowMs)
+            put("endsAtMs", nowMs + dur * 1000L)
+        }
+        val cfg = parsePartyConfig(venue, nowMs)
+        cfg.put("activeDuel", duel)
+        savePartyConfigJson(venueId, cfg.optString("venueType", "party"), cfg)
+        val pubDuel = JSONObject(duel.toString()).apply { remove("voters") }
+        return JSONObject().put("ok", true).put("activeDuel", pubDuel)
+    }
+
+    fun votePartyDuel(slug: String, participantToken: String, choiceRaw: String, nowMs: Long = System.currentTimeMillis()): JSONObject {
+        val venue = getVenueBySlug(slug) ?: throw LocalVenueException(404, "VENUE_NOT_FOUND", "Local no encontrado.")
+        val p = getParticipantByToken(slug, participantToken)
+            ?: throw LocalVenueException(401, "INVALID_PARTICIPANT", "Ingresá tu nombre primero.")
+        val participantId = p.reqStr("id")
+        val cfg = parsePartyConfig(venue, nowMs)
+        val duel = cfg.optJSONObject("activeDuel")
+            ?: throw LocalVenueException(400, "NO_ACTIVE_DUEL", "No hay ningún duelo activo ahora.")
+        val voters = duel.optJSONArray("voters") ?: JSONArray()
+        for (i in 0 until voters.length()) {
+            if (voters.optString(i) == participantId) {
+                throw LocalVenueException(409, "ALREADY_VOTED_DUEL", "Ya votaste en este duelo.")
+            }
+        }
+        val choice = choiceRaw.trim().uppercase()
+        if (choice == "A") {
+            duel.put("votesA", duel.optInt("votesA", 0) + 1)
+        } else if (choice == "B") {
+            duel.put("votesB", duel.optInt("votesB", 0) + 1)
+        } else {
+            throw LocalVenueException(400, "INVALID_CHOICE", "Elegí A o B.")
+        }
+        voters.put(participantId)
+        duel.put("voters", voters)
+        cfg.put("activeDuel", duel)
+        savePartyConfigJson(venue.reqStr("id"), cfg.optString("venueType", "party"), cfg)
+        val pubDuel = JSONObject(duel.toString()).apply { remove("voters") }
+        return JSONObject().put("ok", true).put("activeDuel", pubDuel)
+    }
+
+    fun resolvePartyDuel(slug: String, nowMs: Long = System.currentTimeMillis()): JSONObject {
+        val venue = getVenueBySlug(slug) ?: throw LocalVenueException(404, "VENUE_NOT_FOUND", "Local no encontrado.")
+        val venueId = venue.reqStr("id")
+        val cfg = parsePartyConfig(venue, nowMs)
+        val duel = cfg.optJSONObject("activeDuel")
+            ?: throw LocalVenueException(400, "NO_ACTIVE_DUEL", "No hay duelo para resolver.")
+        val winner = if (duel.optInt("votesA", 0) >= duel.optInt("votesB", 0)) {
+            duel.getJSONObject("trackA")
+        } else {
+            duel.getJSONObject("trackB")
+        }
+        val winnerId = winner.optString("id", "")
+        if (winnerId.isNotBlank()) {
+            driver.exec(
+                "UPDATE queue_items SET boost_score = boost_score + 500 WHERE id = ? AND venue_id = ? AND status = 'queued'",
+                listOf(winnerId, venueId)
+            )
+        }
+        cfg.remove("activeDuel")
+        savePartyConfigJson(venueId, cfg.optString("venueType", "party"), cfg)
+        return JSONObject().put("ok", true).put("winner", winner)
+    }
+
+    fun triggerPartyRoulette(slug: String, nowMs: Long = System.currentTimeMillis()): JSONObject {
+        val venue = getVenueBySlug(slug) ?: throw LocalVenueException(404, "VENUE_NOT_FOUND", "Local no encontrado.")
+        val venueId = venue.reqStr("id")
+        val nightId = ensureOpenNight(venueId, nowMs)
+        val rows = driver.query(
+            """
+            SELECT q.id AS item_id, q.guest_name, t.title, t.artist
+            FROM queue_items q
+            JOIN tracks t ON t.id = q.track_id
+            WHERE q.night_session_id = ? AND q.status = 'queued'
+            ORDER BY (q.vote_count + q.boost_score) DESC, q.created_at ASC
+            LIMIT 8
+            """.trimIndent(),
+            listOf(nightId)
+        )
+        if (rows.isEmpty()) {
+            throw LocalVenueException(400, "EMPTY_QUEUE", "Agregá al menos 1 canción en la cola para girar la Ruleta.")
+        }
+        val candidates = JSONArray()
+        rows.forEach { r ->
+            candidates.put(JSONObject().apply {
+                put("id", r.reqStr("item_id"))
+                put("title", r.reqStr("title"))
+                put("artist", r.reqStr("artist"))
+                putNullableStr("guestName", r.str("guest_name"))
+            })
+        }
+        val winIdx = random.nextInt(rows.size)
+        val winnerObj = candidates.getJSONObject(winIdx)
+        val winnerId = winnerObj.reqStringOrEmpty("id")
+        if (winnerId.isNotBlank()) {
+            driver.exec(
+                "UPDATE queue_items SET boost_score = boost_score + 500 WHERE id = ? AND venue_id = ? AND status = 'queued'",
+                listOf(winnerId, venueId)
+            )
+        }
+        val roulette = JSONObject().apply {
+            put("spinId", MachineIdProvider.newUuid())
+            put("candidates", candidates)
+            put("winner", winnerObj)
+            put("startedAtMs", nowMs)
+        }
+        val cfg = parsePartyConfig(venue, nowMs)
+        cfg.put("activeRoulette", roulette)
+        savePartyConfigJson(venueId, cfg.optString("venueType", "party"), cfg)
+        return JSONObject().put("ok", true).put("activeRoulette", roulette)
+    }
+
+    fun clearPartyGames(slug: String, nowMs: Long = System.currentTimeMillis()): JSONObject {
+        val venue = getVenueBySlug(slug) ?: throw LocalVenueException(404, "VENUE_NOT_FOUND", "Local no encontrado.")
+        val cfg = parsePartyConfig(venue, nowMs)
+        cfg.remove("activeDuel")
+        cfg.remove("activeRoulette")
+        cfg.remove("activeSkipVote")
+        cfg.remove("liveDedication")
+        savePartyConfigJson(venue.reqStr("id"), cfg.optString("venueType", "bar"), cfg)
+        return JSONObject().put("ok", true)
+    }
+
+    fun sendLiveDedication(
+        slug: String,
+        guestName: String?,
+        messageRaw: String,
+        styleRaw: String = "neon",
+        repeats: Int = 2,
+        nowMs: Long = System.currentTimeMillis()
+    ): JSONObject {
+        val venue = getVenueBySlug(slug) ?: throw LocalVenueException(404, "VENUE_NOT_FOUND", "Local no encontrado.")
+        val msg = messageRaw.trim().take(90)
+        if (msg.isEmpty()) {
+            throw LocalVenueException(400, "BLANK_MESSAGE", "Escribí una dedicatoria antes de enviarla.")
+        }
+        val cleanStyle = styleRaw.trim().lowercase().let {
+            if (it in setOf("neon", "gold", "cyber", "minimal", "love")) it else "neon"
+        }
+        val cleanGuest = guestName?.trim()?.take(32)?.takeIf { it.isNotEmpty() }
+        val cleanRepeats = repeats.coerceIn(0, 5)
+        val liveDed = JSONObject().apply {
+            if (cleanGuest != null) put("guestName", cleanGuest) else put("guestName", JSONObject.NULL)
+            put("message", msg)
+            put("style", cleanStyle)
+            put("repeats", cleanRepeats)
+            put("timestamp", nowMs)
+        }
+        val cfg = parsePartyConfig(venue, nowMs)
+        cfg.put("liveDedication", liveDed)
+        savePartyConfigJson(venue.reqStr("id"), cfg.optString("venueType", "bar"), cfg)
+        return liveDed
+    }
+
+    fun voteSkipCurrentTrack(slug: String, participantToken: String, nowMs: Long = System.currentTimeMillis()): JSONObject {
+        val venue = getVenueBySlug(slug) ?: throw LocalVenueException(404, "VENUE_NOT_FOUND", "Local no encontrado.")
+        val venueId = venue.reqStr("id")
+        val p = getParticipantByToken(slug, participantToken)
+            ?: throw LocalVenueException(401, "INVALID_PARTICIPANT", "Ingresá tu nombre primero.")
+        val participantId = p.reqStr("id")
+        val cfg = parsePartyConfig(venue, nowMs)
+        if (cfg.optString("venueType") != "party" || !cfg.optBoolean("skipVoteEnabled", true)) {
+            throw LocalVenueException(400, "SKIP_VOTE_DISABLED", "La votación para saltar tema está desactivada.")
+        }
+        val playRow = getOrCreatePlaybackRow(venueId, nowMs)
+        val curTrack = playRow.str("current_track")?.let {
+            try { JSONObject(it) } catch (_: Exception) { null }
+        } ?: throw LocalVenueException(400, "NO_TRACK_PLAYING", "No hay ninguna canción sonando.")
+
+        val curTrackId = curTrack.optString("itemId").ifBlank { curTrack.optString("trackId") }
+        val curTitle = curTrack.optString("title", "Canción actual")
+        val threshold = cfg.optInt("skipVotesThreshold", 3).coerceIn(1, 50)
+
+        val prevSkip = cfg.optJSONObject("activeSkipVote")?.takeIf {
+            it.optString("trackId") == curTrackId
+        }
+        val voters = prevSkip?.optJSONArray("voterIds") ?: JSONArray()
+        for (i in 0 until voters.length()) {
+            if (voters.optString(i) == participantId) {
+                throw LocalVenueException(409, "ALREADY_VOTED_SKIP", "Ya votaste para saltar este tema.")
+            }
+        }
+        voters.put(participantId)
+        val totalVotes = voters.length()
+        if (totalVotes >= threshold) {
+            cfg.remove("activeSkipVote")
+            savePartyConfigJson(venueId, cfg.optString("venueType", "party"), cfg)
+            applyPlaybackCommand(slug, "skip", JSONObject(), nowMs)
+            return JSONObject().apply {
+                put("ok", true)
+                put("passed", true)
+                put("votes", totalVotes)
+                put("threshold", threshold)
+                put("trackId", curTrackId)
+                put("title", curTitle)
+            }
+        }
+        val nextSkip = JSONObject().apply {
+            put("trackId", curTrackId)
+            put("title", curTitle)
+            put("voterIds", voters)
+            put("votes", totalVotes)
+            put("threshold", threshold)
+        }
+        cfg.put("activeSkipVote", nextSkip)
+        savePartyConfigJson(venueId, cfg.optString("venueType", "party"), cfg)
+        return JSONObject().apply {
+            put("ok", true)
+            put("passed", false)
+            put("activeSkipVote", nextSkip)
+        }
+    }
+
+    private fun JSONObject.reqStringOrEmpty(key: String): String = optString(key, "")
 
     // ==================== INTERNAL HELPERS ====================
 

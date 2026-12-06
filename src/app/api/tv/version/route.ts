@@ -17,13 +17,13 @@ export async function GET(req: NextRequest) {
   return NextResponse.json(
     {
       ok: true,
-      versionCode: 16,
-      versionName: "3.5.0",
+      versionCode: 17,
+      versionName: "3.5.1",
       apkUrl,
       releaseNotes:
-        "Android TV v3.5.0 Solo Local Dual: TV Autónoma Todo-en-Uno (servidor local Ktor + SQLite + QR /panel sin PC) y TV Cliente Solo Local (sin fallback a la nube).",
+        "Android TV v3.5.1: ventanas de Ajustes/Actualizador ampliadas, servidor local con Modo Fiesta completo y controles completos de Cabina.",
       mandatory: false,
-      publishedAt: "2026-12-06T21:30:00.000Z",
+      publishedAt: "2026-12-06T22:50:00.000Z",
     },
     {
       headers: {

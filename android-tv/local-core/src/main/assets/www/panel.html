@@ -2,63 +2,133 @@
 <html lang="es">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
 <title>PonelePlay Cabina Local</title>
 <style>
   :root {
     --bg:#070a13; --card:#0f1526; --card2:#141c33; --border:#253052;
     --text:#eef2ff; --muted:#94a3b8; --cyan:#22d3ee; --indigo:#6366f1;
-    --emerald:#10b981; --amber:#f59e0b; --rose:#f43f5e;
+    --emerald:#10b981; --amber:#f59e0b; --rose:#f43f5e; --fuchsia:#d946ef;
   }
   * { box-sizing:border-box; margin:0; padding:0; }
-  body { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); min-height:100vh; padding-bottom:32px; }
-  .wrap { max-width:760px; margin:0 auto; padding:14px; display:flex; flex-direction:column; gap:12px; }
+  html, body {
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    background:var(--bg); color:var(--text); min-height:100vh;
+    font-size:15px; line-height:1.4; -webkit-text-size-adjust:100%;
+  }
+  body { padding-bottom:36px; }
+  .wrap { width:100%; max-width:760px; margin:0 auto; padding:12px; display:flex; flex-direction:column; gap:12px; }
   .card { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:14px; }
+  .subcard { background:var(--card2); border:1px solid var(--border); border-radius:14px; padding:12px; }
   .row { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
-  .btn { border:1px solid var(--border); background:var(--card2); color:var(--text); border-radius:11px; padding:9px 13px; font-size:13px; font-weight:700; cursor:pointer; }
+  .grid2 { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+  .grid3 { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+  .btn {
+    min-height:44px; border:1px solid var(--border); background:var(--card2); color:var(--text);
+    border-radius:12px; padding:10px 14px; font-size:14px; font-weight:700; cursor:pointer;
+    display:inline-flex; align-items:center; justify-content:center; gap:6px;
+  }
   .btn:active { transform:scale(0.98); }
+  .btn-sm { min-height:38px; padding:7px 11px; font-size:13px; border-radius:10px; }
   .btn-primary { background:linear-gradient(135deg,var(--indigo),var(--cyan)); color:#060913; border:none; }
   .btn-danger { background:rgba(244,63,94,.16); border-color:rgba(244,63,94,.45); color:#fda4af; }
   .btn-ok { background:rgba(16,185,129,.18); border-color:rgba(16,185,129,.45); color:#6ee7b7; }
   .btn-amber { background:rgba(245,158,11,.16); border-color:rgba(245,158,11,.45); color:#fcd34d; }
-  .input { width:100%; background:#080c17; border:1px solid var(--border); border-radius:11px; color:var(--text); padding:10px 12px; font-size:14px; outline:none; }
-  .input:focus { border-color:var(--cyan); }
-  .pill { font-size:11px; font-weight:700; padding:4px 9px; border-radius:999px; border:1px solid var(--border); background:var(--card2); }
-  .muted { color:var(--muted); font-size:12px; }
-  .tabs { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; }
-  .tab { text-align:center; padding:8px 4px; border-radius:10px; background:var(--card2); border:1px solid var(--border); font-size:12px; font-weight:700; cursor:pointer; color:var(--muted); }
-  .tab.active { background:rgba(34,211,238,.16); border-color:var(--cyan); color:var(--cyan); }
-  .item { background:var(--card2); border:1px solid var(--border); border-radius:12px; padding:10px; display:flex; align-items:center; justify-content:space-between; gap:10px; }
-  .title { font-size:14px; font-weight:700; }
-  .sub { font-size:12px; color:var(--muted); }
-  .toast { position:fixed; bottom:14px; left:50%; transform:translateX(-50%); background:#11182c; border:1px solid var(--cyan); color:#fff; padding:9px 16px; border-radius:999px; font-size:12px; font-weight:700; z-index:99; display:none; }
-  .modal-bg { position:fixed; inset:0; background:rgba(0,0,0,.78); display:none; align-items:center; justify-content:center; padding:14px; z-index:50; }
-  .modal { background:var(--card); border:1px solid var(--border); border-radius:18px; width:100%; max-width:520px; max-height:90vh; overflow-y:auto; padding:16px; display:flex; flex-direction:column; gap:12px; }
-  .eq-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
-  .eq-band { background:var(--card2); border:1px solid var(--border); border-radius:12px; padding:8px; text-align:center; }
-  input[type=range] { width:100%; accent-color:var(--cyan); }
-  .warn { background:rgba(244,63,94,.16); border:1px solid rgba(244,63,94,.55); color:#fecdd3; border-radius:12px; padding:10px; font-size:12px; line-height:1.4; }
+  .btn-party { background:linear-gradient(135deg,var(--fuchsia),var(--indigo)); color:#fff; border:none; }
+  .input, textarea, select {
+    width:100%; min-height:44px; background:#080c17; border:1px solid var(--border);
+    border-radius:12px; color:var(--text); padding:10px 12px; font-size:15px; outline:none;
+  }
+  textarea { min-height:84px; resize:vertical; }
+  .input:focus, textarea:focus { border-color:var(--cyan); }
+  .pill {
+    min-height:34px; font-size:12px; font-weight:800; padding:6px 11px;
+    border-radius:999px; border:1px solid var(--border); background:var(--card2); color:var(--text);
+    display:inline-flex; align-items:center; gap:5px; cursor:pointer;
+  }
+  .pill-party { background:rgba(217,70,239,.18); border-color:rgba(217,70,239,.55); color:#f5d0fe; }
+  .pill-bar { background:rgba(34,211,238,.14); border-color:rgba(34,211,238,.45); color:#a5f3fc; }
+  .muted { color:var(--muted); font-size:13px; }
+  .tabs { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:6px; }
+  .tab {
+    min-height:44px; display:flex; align-items:center; justify-content:center;
+    text-align:center; padding:8px 4px; border-radius:12px; background:var(--card2);
+    border:1px solid var(--border); font-size:13px; font-weight:700; cursor:pointer; color:var(--muted);
+  }
+  .tab.active { background:rgba(34,211,238,.18); border-color:var(--cyan); color:var(--cyan); }
+  .item {
+    background:var(--card2); border:1px solid var(--border); border-radius:14px;
+    padding:12px; display:flex; align-items:center; justify-content:space-between; gap:10px;
+  }
+  .title { font-size:15px; font-weight:700; }
+  .sub { font-size:13px; color:var(--muted); }
+  .toast {
+    position:fixed; bottom:18px; left:50%; transform:translateX(-50%);
+    background:#11182c; border:1px solid var(--cyan); color:#fff;
+    padding:11px 18px; border-radius:999px; font-size:14px; font-weight:700; z-index:99; display:none;
+    max-width:92vw; text-align:center;
+  }
+  .modal-bg {
+    position:fixed; inset:0; background:rgba(0,0,0,.84); display:none;
+    align-items:flex-end; justify-content:center; padding:0; z-index:60;
+  }
+  .modal {
+    background:var(--card); border-top:1px solid var(--border); border-radius:22px 22px 0 0;
+    width:100%; max-width:680px; min-height:72vh; max-height:94vh; overflow-y:auto;
+    padding:20px 18px 30px; display:flex; flex-direction:column; gap:14px; margin:0 auto;
+  }
+  @media (min-width: 720px) {
+    .modal-bg { align-items:center; padding:18px; }
+    .modal { border:1px solid var(--border); border-radius:20px; min-height:auto; max-height:90vh; }
+  }
+  .eq-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+  @media (min-width: 560px) {
+    .eq-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  }
+  .eq-band { background:var(--card2); border:1px solid var(--border); border-radius:14px; padding:10px; text-align:center; }
+  input[type=range] { width:100%; accent-color:var(--cyan); min-height:34px; }
+  .warn {
+    background:rgba(244,63,94,.16); border:1px solid rgba(244,63,94,.55);
+    color:#fecdd3; border-radius:14px; padding:12px; font-size:13px; line-height:1.45;
+  }
+  .mode-card {
+    background:var(--card2); border:1px solid var(--border); border-radius:14px;
+    padding:12px; text-align:left; cursor:pointer; display:flex; flex-direction:column; gap:4px; width:100%;
+  }
+  .mode-card.active { border-color:var(--cyan); background:rgba(34,211,238,.12); }
+  .mode-card.active-party { border-color:var(--fuchsia); background:rgba(217,70,239,.14); }
   .hidden { display:none !important; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <div class="card row">
-    <div>
-      <div style="font-size:18px;font-weight:900;">Ponele<span style="color:var(--cyan)">Play</span> <span style="font-size:12px;color:var(--muted)">CABINA LOCAL</span></div>
-      <div id="venueHeader" class="muted">Cargando...</div>
+    <div style="min-width:0;flex:1;">
+      <div style="font-size:19px;font-weight:900;">Ponele<span style="color:var(--cyan)">Play</span> <span style="font-size:12px;color:var(--muted)">CABINA LOCAL</span></div>
+      <div id="venueHeader" class="muted" style="word-break:break-word;">Cargando...</div>
     </div>
     <div class="row">
-      <button id="licBadge" class="pill" onclick="openLicModal()" style="cursor:pointer;">Licencia</button>
-      <button id="logoutBtn" class="btn hidden" onclick="logout()">Salir</button>
+      <button id="venueModePill" class="pill pill-bar hidden" onclick="setTab('party',document.querySelectorAll('.tab')[2])">🍸 Bar</button>
+      <button id="licBadge" class="pill" onclick="openLicModal()">Licencia</button>
+      <button id="logoutBtn" class="btn btn-sm hidden" onclick="logout()">Salir</button>
     </div>
   </div>
 
   <!-- SETUP VIEW -->
-  <div id="setupView" class="card hidden" style="display:flex;flex-direction:column;gap:10px;">
-    <div style="font-size:17px;font-weight:800;">Configuración inicial (1 paso)</div>
+  <div id="setupView" class="card hidden" style="display:flex;flex-direction:column;gap:12px;">
+    <div style="font-size:18px;font-weight:800;">Configuración inicial (1 paso)</div>
     <p class="muted">Creá el acceso dueño y el PIN de staff para tu servidor local PonelePlay. Incluye 7 días de prueba gratis.</p>
-    <input id="sVenue" class="input" placeholder="Nombre de tu Bar / Salón (ej: Bar Revlov)" />
+    <input id="sVenue" class="input" placeholder="Nombre de tu Bar o Evento (ej: Fiesta Tincho)" />
+    <div class="grid2">
+      <button id="setupTypeParty" class="mode-card active-party" onclick="pickSetupType('party')">
+        <strong style="color:#f5d0fe;">🎉 Modo Fiesta</strong>
+        <span class="sub">QR libre sin códigos</span>
+      </button>
+      <button id="setupTypeBar" class="mode-card" onclick="pickSetupType('bar')">
+        <strong style="color:var(--cyan);">🍸 Modo Bar</strong>
+        <span class="sub">Con códigos y créditos</span>
+      </button>
+    </div>
     <input id="sEmail" class="input" type="email" placeholder="Email del dueño" />
     <input id="sPass" class="input" type="password" placeholder="Contraseña (mín. 4 caracteres)" />
     <input id="sPin" class="input" placeholder="PIN rápido para Staff (ej: 1234)" value="1234" />
@@ -66,18 +136,18 @@
   </div>
 
   <!-- LOGIN VIEW -->
-  <div id="loginView" class="card hidden" style="display:flex;flex-direction:column;gap:10px;">
-    <div style="font-size:17px;font-weight:800;">Ingresar a Cabina</div>
-    <div class="row">
-      <button class="btn btn-primary" style="flex:1" onclick="showLoginTab('owner')">Dueño</button>
-      <button class="btn" style="flex:1" onclick="showLoginTab('staff')">Staff (PIN)</button>
+  <div id="loginView" class="card hidden" style="display:flex;flex-direction:column;gap:12px;">
+    <div style="font-size:18px;font-weight:800;">Ingresar a Cabina</div>
+    <div class="grid2">
+      <button id="tabOwnerBtn" class="btn btn-primary" onclick="showLoginTab('owner')">Dueño</button>
+      <button id="tabStaffBtn" class="btn" onclick="showLoginTab('staff')">Staff (PIN)</button>
     </div>
-    <div id="ownerLoginBox" style="display:flex;flex-direction:column;gap:8px;">
+    <div id="ownerLoginBox" style="display:flex;flex-direction:column;gap:10px;">
       <input id="lEmail" class="input" type="email" placeholder="Email dueño" />
       <input id="lPass" class="input" type="password" placeholder="Contraseña" />
       <button class="btn btn-primary" onclick="doLoginOwner()">Entrar</button>
     </div>
-    <div id="staffLoginBox" class="hidden" style="display:flex;flex-direction:column;gap:8px;">
+    <div id="staffLoginBox" class="hidden" style="display:flex;flex-direction:column;gap:10px;">
       <input id="lPin" class="input" type="password" placeholder="PIN de Staff" />
       <button class="btn btn-primary" onclick="doLoginStaff()">Entrar con PIN</button>
     </div>
@@ -85,34 +155,40 @@
 
   <!-- DASHBOARD -->
   <div id="dashView" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
-    <div class="card" style="display:flex;flex-direction:column;gap:10px;">
+    <div class="card" style="display:flex;flex-direction:column;gap:12px;">
       <div class="row">
-        <div>
+        <div style="min-width:0;flex:1;">
           <div class="muted">SONANDO AHORA</div>
-          <div id="npTitle" class="title">Sin canción activa</div>
+          <div id="npTitle" class="title" style="font-size:17px;">Sin canción activa</div>
           <div id="npArtist" class="sub">Agregá o buscá un tema abajo</div>
         </div>
         <button id="nightBtn" class="btn btn-ok" onclick="toggleNight()">Noche</button>
       </div>
-      <div class="row">
+      <div class="grid3">
         <button class="btn btn-primary" onclick="sendCmd('toggle_pause')">⏯ Play / Pausa</button>
         <button class="btn" onclick="sendCmd('skip')">⏭ Siguiente</button>
-        <button class="btn" onclick="sendCmd('set_karaoke_mode', {})">🎤 Karaoke</button>
+        <button id="tvMuteBtn" class="btn" onclick="sendCmd('toggle_tv_mute')">🔊 Audio TV</button>
+      </div>
+      <div class="grid3">
+        <button class="btn" onclick="openKaraokeModal()">🎤 Karaoke</button>
         <button class="btn btn-amber" onclick="openEqModal()">🎚 EQ dB</button>
+        <button class="btn btn-party" onclick="openDedicationModal()">💌 Dedicar TV</button>
       </div>
       <div class="row">
-        <span class="muted">Volumen TV: <strong id="volLbl">85%</strong></span>
+        <span class="muted">Volumen TV: <strong id="volLbl" style="color:var(--cyan);">85%</strong></span>
         <input id="volSlider" type="range" min="0" max="100" value="85" style="flex:1" onchange="sendCmd('set_volume',{volume:Number(this.value)})" />
       </div>
     </div>
 
     <div class="tabs">
-      <div class="tab active" onclick="setTab('search',this)">Buscar YT</div>
+      <div class="tab active" onclick="setTab('search',this)">Buscar</div>
       <div class="tab" onclick="setTab('queue',this)">Cola (<span id="qCount">0</span>)</div>
-      <div class="tab" onclick="setTab('tvs',this)">TVs / QR</div>
+      <div class="tab" onclick="setTab('party',this)">🎉 Fiesta</div>
+      <div class="tab" onclick="setTab('tvs',this)">TVs</div>
       <div class="tab" onclick="setTab('codes',this)">Códigos</div>
     </div>
 
+    <!-- TAB BUSCAR YT -->
     <div id="tab-search" class="card" style="display:flex;flex-direction:column;gap:10px;">
       <div class="row">
         <input id="ytQuery" class="input" style="flex:1" placeholder="Buscar canción o pegar link de YouTube..." onkeydown="if(event.key==='Enter')searchYt()" />
@@ -121,19 +197,94 @@
       <div id="ytResults" style="display:flex;flex-direction:column;gap:8px;"></div>
     </div>
 
-    <div id="tab-queue" class="card hidden" style="display:flex;flex-direction:column;gap:8px;">
+    <!-- TAB COLA -->
+    <div id="tab-queue" class="card hidden" style="display:flex;flex-direction:column;gap:10px;">
+      <div class="row">
+        <strong style="font-size:15px;">Cola de reproducción</strong>
+        <button class="btn btn-sm btn-danger" onclick="clearQueue()">🧹 Limpiar Cola</button>
+      </div>
       <div id="queueList" style="display:flex;flex-direction:column;gap:8px;"></div>
     </div>
 
-    <div id="tab-tvs" class="card hidden" style="display:flex;flex-direction:column;gap:10px;">
-      <div class="row">
-        <div>
-          <div class="title">Modo de pantalla TV</div>
-          <div class="sub">Cambiá la vista de la TV o vinculá pantallas extra en Wi-Fi</div>
+    <!-- TAB MODO FIESTA -->
+    <div id="tab-party" class="card hidden" style="display:flex;flex-direction:column;gap:14px;">
+      <div class="subcard row">
+        <div style="min-width:0;flex:1;">
+          <div id="partyVenueTypeTitle" class="title">Modo Actual: Bar con Códigos</div>
+          <div id="partyVenueTypeDesc" class="sub">Activá Modo Fiesta para que todos pidan y voten sin códigos de créditos.</div>
         </div>
-        <div class="row">
-          <button class="btn" onclick="setDisplayMode('SALON')">Salón</button>
-          <button class="btn" onclick="setDisplayMode('PORTADA')">Portada</button>
+        <button id="togglePartyBtn" class="btn btn-party" onclick="toggleVenueType()">Activar Modo Fiesta</button>
+      </div>
+
+      <div id="partySubPanel" style="display:flex;flex-direction:column;gap:12px;">
+        <div style="font-size:14px;font-weight:800;">Sub-modo de Fiesta</div>
+        <div class="grid3">
+          <button id="pm-democratic" class="mode-card" onclick="saveParty({partyMode:'democratic'})">
+            <strong>🗳️ Democrático</strong>
+            <span class="sub">Tope y umbral</span>
+          </button>
+          <button id="pm-hybrid_turbo" class="mode-card" onclick="saveParty({partyMode:'hybrid_turbo'})">
+            <strong>🔥 Híbrido Turbo</strong>
+            <span class="sub">Fueguitos +3</span>
+          </button>
+          <button id="pm-party_games" class="mode-card" onclick="saveParty({partyMode:'party_games'})">
+            <strong>🎮 Duelos/Ruleta</strong>
+            <span class="sub">Shows en TV</span>
+          </button>
+        </div>
+
+        <div class="subcard" style="display:flex;flex-direction:column;gap:10px;">
+          <div class="row">
+            <span class="title" style="font-size:14px;">Votos por invitado</span>
+            <span id="votesPerGuestLbl" class="pill">Ilimitado</span>
+          </div>
+          <div class="row">
+            <button class="btn btn-sm" onclick="saveParty({votesPerGuest:0})">Ilimitado</button>
+            <button class="btn btn-sm" onclick="saveParty({votesPerGuest:3})">3 votos</button>
+            <button class="btn btn-sm" onclick="saveParty({votesPerGuest:5})">5 votos</button>
+            <button class="btn btn-sm" onclick="saveParty({votesPerGuest:10})">10 votos</button>
+            <button class="btn btn-sm btn-ok" onclick="reloadVotes()">🔄 Recargar votos</button>
+          </div>
+          <div class="row" style="margin-top:4px;">
+            <label style="display:flex;align-items:center;gap:8px;font-size:14px;font-weight:700;">
+              <input id="skipVoteCheck" type="checkbox" style="width:20px;height:20px;" onchange="saveParty({skipVoteEnabled:this.checked})" />
+              Votar para saltar tema
+            </label>
+            <div class="row">
+              <button class="btn btn-sm" onclick="saveParty({skipVotesThreshold:2})">2</button>
+              <button class="btn btn-sm" onclick="saveParty({skipVotesThreshold:3})">3</button>
+              <button class="btn btn-sm" onclick="saveParty({skipVotesThreshold:5})">5</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="subcard" style="display:flex;flex-direction:column;gap:10px;">
+          <div class="title" style="font-size:14px;">Juegos Interactivos en Vivo</div>
+          <div class="grid2">
+            <button class="btn btn-amber" onclick="launchDuel()">⚔️ Duelo 1v1 (30s)</button>
+            <button class="btn btn-primary" onclick="spinRoulette()">🎡 Girar Ruleta TV</button>
+            <button class="btn btn-ok" onclick="resolveDuel()">🏆 Cerrar Duelo</button>
+            <button class="btn btn-danger" onclick="clearPartyGames()">🧹 Limpiar TV</button>
+          </div>
+          <div id="liveGameStatus" class="muted">Sin juego activo en TV.</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB TVS -->
+    <div id="tab-tvs" class="card hidden" style="display:flex;flex-direction:column;gap:12px;">
+      <div class="subcard" style="display:flex;flex-direction:column;gap:10px;">
+        <div class="title">Pantalla y Diseño de TV</div>
+        <div class="grid2">
+          <button class="btn" onclick="setDisplayCfg({mode:'SALON'})">📺 Modo Salón</button>
+          <button class="btn" onclick="setDisplayCfg({mode:'PORTADA'})">🖼️ Modo Portada</button>
+          <button class="btn" onclick="setDisplayCfg({scale:'normal'})">Tamaño Normal</button>
+          <button class="btn" onclick="setDisplayCfg({scale:'large'})">Tamaño Grande</button>
+        </div>
+        <div class="grid3">
+          <button class="btn btn-sm" onclick="setDisplayCfg({theme:'neon'})">Neón</button>
+          <button class="btn btn-sm" onclick="setDisplayCfg({theme:'minimal'})">Minimal</button>
+          <button class="btn btn-sm" onclick="setDisplayCfg({theme:'warm'})">Cálido</button>
         </div>
       </div>
       <div class="row">
@@ -143,75 +294,128 @@
       <div id="devicesList" style="display:flex;flex-direction:column;gap:8px;"></div>
     </div>
 
+    <!-- TAB CODIGOS -->
     <div id="tab-codes" class="card hidden" style="display:flex;flex-direction:column;gap:10px;">
-      <div class="row">
-        <div>
+      <div class="subcard row">
+        <div style="min-width:0;flex:1;">
           <div class="title">Link clientes Wi-Fi</div>
-          <div id="guestUrlLbl" class="sub">-</div>
+          <div id="guestUrlLbl" class="sub" style="word-break:break-all;">-</div>
         </div>
         <button class="btn" onclick="copyText(guestUrl)">Copiar Link</button>
       </div>
       <div class="row">
-        <input id="codeCredits" class="input" type="number" value="5" style="width:90px" />
-        <button class="btn btn-primary" style="flex:1" onclick="genCode()">Generar Código de Créditos</button>
+        <input id="codeCredits" class="input" type="number" value="5" style="width:100px" />
+        <button class="btn btn-primary" style="flex:1" onclick="genCode()">Generar Código</button>
       </div>
       <div id="codesList" style="display:flex;flex-direction:column;gap:8px;"></div>
     </div>
   </div>
 </div>
 
-<!-- LICENSE MODAL -->
+<!-- LICENSE MODAL (GRANDE MOBILE-FIRST) -->
 <div id="licModal" class="modal-bg" onclick="closeModal('licModal')">
   <div class="modal" onclick="event.stopPropagation()">
-    <div class="row"><strong style="font-size:16px">Licencia Local PPL1</strong><button class="btn" onclick="closeModal('licModal')">✕</button></div>
-    <div id="licDetail" class="sub"></div>
     <div class="row">
-      <input id="machineIdBox" class="input" readonly style="flex:1;font-family:monospace;font-size:11px" />
+      <strong style="font-size:18px;">Licencia Local PPL1</strong>
+      <button class="btn btn-sm" onclick="closeModal('licModal')">✕ Cerrar</button>
+    </div>
+    <div id="licDetail" class="subcard sub"></div>
+    <div style="font-size:13px;font-weight:700;">Machine ID de este dispositivo</div>
+    <div class="row">
+      <input id="machineIdBox" class="input" readonly style="flex:1;font-family:monospace;font-size:12px" />
       <button class="btn" onclick="copyText(document.getElementById('machineIdBox').value)">Copiar ID</button>
     </div>
-    <textarea id="licKeyInput" class="input" rows="3" placeholder="Pegá tu clave PPL1..."></textarea>
+    <div style="font-size:13px;font-weight:700;">Activar licencia offline</div>
+    <textarea id="licKeyInput" class="input" rows="4" placeholder="Pegá acá tu clave PPL1 completa..."></textarea>
     <button class="btn btn-primary" onclick="activateLic()">Activar Licencia Offline</button>
   </div>
 </div>
 
-<!-- EQ MODAL -->
+<!-- EQ MODAL (GRANDE MOBILE-FIRST) -->
 <div id="eqModal" class="modal-bg" onclick="closeModal('eqModal')">
   <div class="modal" onclick="event.stopPropagation()">
     <div class="row">
-      <strong style="font-size:16px">Ecualizador & Ganancia dB</strong>
+      <strong style="font-size:18px;">Ecualizador & Ganancia dB</strong>
       <div class="row">
-        <button id="eqEnableBtn" class="btn" onclick="toggleEq()">OFF</button>
-        <button class="btn" onclick="closeModal('eqModal')">✕</button>
+        <button id="eqEnableBtn" class="btn btn-sm" onclick="toggleEq()">OFF</button>
+        <button class="btn btn-sm" onclick="closeModal('eqModal')">✕ Cerrar</button>
       </div>
     </div>
-    <div class="card" style="background:var(--card2);display:flex;flex-direction:column;gap:8px;">
-      <div class="row"><span>Ganancia Master (dB)</span><strong id="eqPreampLbl" style="color:var(--cyan)">0.0 dB</strong></div>
+    <div class="subcard" style="display:flex;flex-direction:column;gap:8px;">
+      <div class="row"><span>Ganancia Master (dB)</span><strong id="eqPreampLbl" style="color:var(--cyan);font-size:16px;">0.0 dB</strong></div>
       <input id="eqPreamp" type="range" min="-12" max="18" step="0.5" value="0" oninput="onPreampInput(Number(this.value))" />
       <div class="muted">Seguro hasta +6 dB · Máx +18 dB bajo tu responsabilidad</div>
     </div>
     <div id="eqDisclaimerBox" class="warn hidden">
       <strong>⚠️ PRECAUCIÓN — RIESGO DE ROTURA DE PARLANTES:</strong> Subir la ganancia por encima de +6 dB puede saturar y quemar o romper parlantes/amplificadores. <strong>Si subís de más y se rompe el parlante, PonelePlay no se hace cargo.</strong>
-      <div style="margin-top:8px;"><label><input id="eqDiscCheck" type="checkbox" /> Entiendo el riesgo y acepto que PonelePlay no se hace cargo si se rompe el parlante.</label></div>
-      <div class="row" style="margin-top:8px;"><button class="btn" onclick="cancelBoost()">Cancelar</button><button class="btn btn-danger" onclick="acceptBoost()">Desbloquear hasta +18 dB</button></div>
+      <div style="margin-top:10px;"><label style="display:flex;gap:8px;align-items:flex-start;"><input id="eqDiscCheck" type="checkbox" style="width:20px;height:20px;flex-shrink:0;" /> <span>Entiendo el riesgo y acepto que PonelePlay no se hace cargo si se rompe el parlante.</span></label></div>
+      <div class="grid2" style="margin-top:10px;"><button class="btn" onclick="cancelBoost()">Cancelar</button><button class="btn btn-danger" onclick="acceptBoost()">Desbloquear +18 dB</button></div>
     </div>
     <div class="eq-grid" id="eqBandsBox"></div>
-    <div class="row">
+    <div class="grid2">
       <button class="btn" onclick="resetEq()">Restablecer Plano</button>
       <button class="btn btn-primary" onclick="saveEq()">Guardar y Aplicar</button>
     </div>
   </div>
 </div>
 
+<!-- KARAOKE MODAL (GRANDE) -->
+<div id="karaokeModal" class="modal-bg" onclick="closeModal('karaokeModal')">
+  <div class="modal" onclick="event.stopPropagation()">
+    <div class="row">
+      <strong style="font-size:18px;">🎤 Control Karaoke</strong>
+      <button class="btn btn-sm" onclick="closeModal('karaokeModal')">✕ Cerrar</button>
+    </div>
+    <button id="kToggleBtn" class="btn btn-primary" onclick="toggleKaraokeMain()">Activar / Desactivar Modo Karaoke</button>
+    <div class="subcard" style="display:flex;flex-direction:column;gap:8px;">
+      <div class="title" style="font-size:14px;">Presentación en TV</div>
+      <div class="grid2">
+        <button class="btn btn-sm" onclick="sendKaraokeOverride('auto')">🤖 Automático</button>
+        <button class="btn btn-sm" onclick="sendKaraokeOverride('force_lyrics')">📝 Forzar Letra</button>
+        <button class="btn btn-sm" onclick="sendKaraokeOverride('force_video')">🎬 Video YouTube</button>
+        <button class="btn btn-sm btn-danger" onclick="sendKaraokeOverride('off')">✕ Sin Letra</button>
+      </div>
+    </div>
+    <div class="subcard" style="display:flex;flex-direction:column;gap:8px;">
+      <div class="row"><span>Sincronía de Letra (Offset)</span><strong id="kOffsetLbl" style="color:var(--cyan);">0.0 s</strong></div>
+      <input id="kOffsetSlider" type="range" min="-15" max="15" step="0.5" value="0" oninput="kOffsetLbl.textContent=Number(this.value).toFixed(1)+' s'" onchange="sendKaraokeOffset(Number(this.value))" />
+    </div>
+  </div>
+</div>
+
+<!-- DEDICATION MODAL (GRANDE) -->
+<div id="dedicationModal" class="modal-bg" onclick="closeModal('dedicationModal')">
+  <div class="modal" onclick="event.stopPropagation()">
+    <div class="row">
+      <strong style="font-size:18px;">💌 Enviar Dedicatoria en TV</strong>
+      <button class="btn btn-sm" onclick="closeModal('dedicationModal')">✕ Cerrar</button>
+    </div>
+    <input id="dedAuthor" class="input" placeholder="De parte de... (ej: Cabina / Mesa 5)" value="Cabina DJ" />
+    <textarea id="dedMsg" class="input" maxlength="90" placeholder="Escribí el mensaje para mostrar en gigante en la pantalla..."></textarea>
+    <div style="font-size:13px;font-weight:700;">Estilo visual en TV</div>
+    <div class="row" id="dedStyleRow">
+      <button class="pill pill-party" onclick="pickDedStyle('neon',this)">🔮 Neón</button>
+      <button class="pill" onclick="pickDedStyle('gold',this)">👑 Dorado</button>
+      <button class="pill" onclick="pickDedStyle('cyber',this)">⚡ Cyber</button>
+      <button class="pill" onclick="pickDedStyle('minimal',this)">💎 Glass</button>
+      <button class="pill" onclick="pickDedStyle('love',this)">💖 Amor</button>
+    </div>
+    <button class="btn btn-party" onclick="sendDedicationNow()">🚀 Mostrar Dedicatoria en TV</button>
+  </div>
+</div>
+
 <div id="toast" class="toast"></div>
 
 <script>
-let slug="", isOpen=false, guestUrl="", pendingBoost=null;
+let slug="", isOpen=false, guestUrl="", pendingBoost=null, setupType="party", dedStyle="neon", curKaraoke=false;
+let partyCfg = {venueType:"bar",partyMode:"democratic",votesPerGuest:3,skipVoteEnabled:true,skipVotesThreshold:3};
 let eq = {enabled:false,preampDb:0,bands:{"60":0,"170":0,"400":0,"1000":0,"3500":0,"10000":0},limiterEnabled:true,preset:"flat",boostDisclaimerAccepted:false};
 const BANDS=[["60","60 Hz"],["170","170 Hz"],["400","400 Hz"],["1000","1 kHz"],["3500","3.5 kHz"],["10000","10 kHz"]];
 
-function toast(m){const el=document.getElementById("toast");el.textContent=m;el.style.display="block";setTimeout(()=>el.style.display="none",2600);}
+function toast(m){const el=document.getElementById("toast");el.textContent=m;el.style.display="block";clearTimeout(window._tT);window._tT=setTimeout(()=>el.style.display="none",2800);}
 function copyText(t){navigator.clipboard?.writeText(t);toast("Copiado");}
 function closeModal(id){document.getElementById(id).style.display="none";}
+function openModal(id){document.getElementById(id).style.display="flex";}
 
 async function api(url, opts={}){
   const r = await fetch(url, {headers:{"Content-Type":"application/json"},credentials:"include",...opts});
@@ -220,28 +424,35 @@ async function api(url, opts={}){
   return j;
 }
 
+function pickSetupType(t){
+  setupType=t;
+  setupTypeParty.classList.toggle("active-party",t==="party");
+  setupTypeBar.classList.toggle("active",t==="bar");
+}
+
 async function boot(){
   try {
     const info = await api("/api/local/runtime-info");
-    document.getElementById("machineIdBox").value = info.machineId || "";
+    machineIdBox.value = info.machineId || "";
     updateLicBadge(info.license);
     const auth = await api("/api/local/auth");
     if(!auth.setupCompleted){
-      document.getElementById("venueHeader").textContent = "Primera configuración";
-      document.getElementById("setupView").classList.remove("hidden");
+      venueHeader.textContent = "Primera configuración";
+      setupView.classList.remove("hidden");
       return;
     }
     slug = auth.venueSlug || info.venueSlug || "";
     if(!auth.authenticated){
-      document.getElementById("venueHeader").textContent = auth.venueName || info.venueName || slug;
-      document.getElementById("loginView").classList.remove("hidden");
+      venueHeader.textContent = auth.venueName || info.venueName || slug;
+      loginView.classList.remove("hidden");
       return;
     }
-    document.getElementById("setupView").classList.add("hidden");
-    document.getElementById("loginView").classList.add("hidden");
-    document.getElementById("dashView").classList.remove("hidden");
-    document.getElementById("logoutBtn").classList.remove("hidden");
-    document.getElementById("venueHeader").textContent = (auth.venueName || slug) + " · " + info.lanUrl;
+    setupView.classList.add("hidden");
+    loginView.classList.add("hidden");
+    dashView.classList.remove("hidden");
+    logoutBtn.classList.remove("hidden");
+    venueModePill.classList.remove("hidden");
+    venueHeader.textContent = (auth.venueName || slug) + " · " + info.lanUrl;
     await refreshNight();
     setInterval(refreshNight, 4000);
   } catch(e){ toast(e.message); }
@@ -249,20 +460,21 @@ async function boot(){
 
 function updateLicBadge(lic){
   if(!lic) return;
-  const b=document.getElementById("licBadge");
-  b.textContent = lic.status==="active" ? "Pro · "+lic.plan : lic.status==="trial" ? "Demo "+lic.remainingDays+"d" : "Expirada";
-  document.getElementById("licDetail").textContent = "Estado: "+lic.status+" · Máx TVs: "+(lic.limits?.maxTvs||0)+" · Máx Invitados: "+(lic.limits?.maxGuests||0);
+  licBadge.textContent = lic.status==="active" ? "Pro · "+lic.plan : lic.status==="trial" ? "Demo "+lic.remainingDays+"d" : "Expirada";
+  licDetail.textContent = "Estado: "+lic.status+" · Máx TVs: "+(lic.limits?.maxTvs||0)+" · Máx Invitados: "+(lic.limits?.maxGuests||0);
 }
 
 async function doSetup(){
   try{
-    await api("/api/local/auth",{method:"POST",body:JSON.stringify({action:"setup",venueName:sVenue.value,email:sEmail.value,password:sPass.value,staffPin:sPin.value})});
+    await api("/api/local/auth",{method:"POST",body:JSON.stringify({action:"setup",venueName:sVenue.value,email:sEmail.value,password:sPass.value,staffPin:sPin.value,venueType:setupType})});
     location.reload();
   }catch(e){toast(e.message);}
 }
 function showLoginTab(w){
   ownerLoginBox.classList.toggle("hidden",w!=="owner");
   staffLoginBox.classList.toggle("hidden",w!=="staff");
+  tabOwnerBtn.classList.toggle("btn-primary",w==="owner");
+  tabStaffBtn.classList.toggle("btn-primary",w==="staff");
 }
 async function doLoginOwner(){
   try{ await api("/api/local/auth",{method:"POST",body:JSON.stringify({action:"login_owner",email:lEmail.value,password:lPass.value})}); location.reload(); }
@@ -286,8 +498,16 @@ async function refreshNight(){
     npArtist.textContent = d.nowPlaying ? d.nowPlaying.artist : "Buscá un tema en YouTube";
     volSlider.value = d.playback?.volume ?? 85;
     volLbl.textContent = (d.playback?.volume ?? 85) + "%";
+    curKaraoke = !!d.playback?.karaokeMode;
+    kToggleBtn.textContent = curKaraoke ? "🎤 Karaoke ACTIVO (Tocar para desactivar)" : "🎤 Activar Modo Karaoke";
+    tvMuteBtn.textContent = d.playback?.tvMuted ? "🔇 TV Silenciada" : "🔊 Audio TV";
+    tvMuteBtn.className = "btn " + (d.playback?.tvMuted ? "btn-danger" : "");
     updateLicBadge(d.license);
     if(d.eq) eq = d.eq;
+    if(d.partyConfig){
+      partyCfg = d.partyConfig;
+      renderPartyState(d);
+    }
 
     const q = d.queue || [];
     qCount.textContent = q.length;
@@ -295,9 +515,9 @@ async function refreshNight(){
       <div class="item">
         <div style="min-width:0;flex:1"><div class="title">${esc(it.title)}</div><div class="sub">${esc(it.artist)} · ${it.voteCount} votos</div></div>
         <div class="row">
-          <button class="btn btn-primary" onclick="qAct('play_now','${it.id}')">▶</button>
-          <button class="btn" onclick="qAct('boost','${it.id}')">⬆</button>
-          <button class="btn btn-danger" onclick="qAct('veto','${it.id}')">✕</button>
+          <button class="btn btn-sm btn-primary" onclick="qAct('play_now','${it.id}')">▶</button>
+          <button class="btn btn-sm" onclick="qAct('boost','${it.id}')">⬆</button>
+          <button class="btn btn-sm btn-danger" onclick="qAct('veto','${it.id}')">✕</button>
         </div>
       </div>`).join("");
 
@@ -305,22 +525,69 @@ async function refreshNight(){
     devicesList.innerHTML = devs.map(dv=>`
       <div class="item">
         <div><div class="title">${esc(dv.name)}</div><div class="sub">${dv.isOnline?"Activa":"Revocada"}</div></div>
-        ${dv.isOnline?`<button class="btn btn-danger" onclick="revokeDev('${dv.id}')">Desvincular</button>`:""}
+        ${dv.isOnline?`<button class="btn btn-sm btn-danger" onclick="revokeDev('${dv.id}')">Desvincular</button>`:""}
       </div>`).join("");
 
     const cds = d.voteCodes || [];
     codesList.innerHTML = cds.map(c=>`
       <div class="item">
         <div><div class="title" style="font-family:monospace">${esc(c.code)}</div><div class="sub">+${c.credits} créditos · Usos ${c.usesCount}/${c.maxUses}</div></div>
-        <button class="btn" onclick="copyText('${esc(c.code)}')">Copiar</button>
+        <button class="btn btn-sm" onclick="copyText('${esc(c.code)}')">Copiar</button>
       </div>`).join("");
   }catch(_){}
+}
+
+function renderPartyState(d){
+  const isParty = partyCfg.venueType === "party";
+  venueModePill.textContent = isParty ? "🎉 Fiesta" : "🍸 Bar";
+  venueModePill.className = "pill " + (isParty ? "pill-party" : "pill-bar");
+  partyVenueTypeTitle.textContent = isParty ? "🎉 Modo Fiesta ACTIVO (Sin Códigos)" : "🍸 Modo Bar (Con Códigos)";
+  partyVenueTypeDesc.textContent = isParty ? "Invitados entran por QR, piden música gratis y participan en Duelos/Ruleta." : "Los invitados usan créditos o códigos generados por cabina.";
+  togglePartyBtn.textContent = isParty ? "Pasar a Bar" : "Activar Modo Fiesta";
+  togglePartyBtn.className = "btn " + (isParty ? "btn-sm" : "btn-party");
+  partySubPanel.classList.toggle("hidden", !isParty);
+
+  ["democratic","hybrid_turbo","party_games"].forEach(m=>{
+    const el=document.getElementById("pm-"+m);
+    if(el) el.className="mode-card "+(partyCfg.partyMode===m?(m==="hybrid_turbo"?"active-party":"active"):"");
+  });
+  votesPerGuestLbl.textContent = (partyCfg.votesPerGuest||0)===0 ? "Ilimitado" : partyCfg.votesPerGuest+" votos";
+  skipVoteCheck.checked = partyCfg.skipVoteEnabled !== false;
+
+  if(d.activeDuel){
+    liveGameStatus.innerHTML = `<strong>⚔️ Duelo en vivo:</strong> ${esc(d.activeDuel.trackA?.title)} (${d.activeDuel.votesA}) vs ${esc(d.activeDuel.trackB?.title)} (${d.activeDuel.votesB})`;
+  } else if(d.activeRoulette){
+    liveGameStatus.innerHTML = `<strong>🎡 Ruleta ganadora:</strong> ${esc(d.activeRoulette.winner?.title)}`;
+  } else if(d.activeSkipVote){
+    liveGameStatus.innerHTML = `<strong>⏭ Votación saltar:</strong> ${d.activeSkipVote.votes}/${d.activeSkipVote.threshold} votos`;
+  } else {
+    liveGameStatus.textContent = "Sin juego activo en TV.";
+  }
 }
 
 function esc(s){return String(s||"").replace(/[&<>"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));}
 async function sendCmd(cmd,payload={}){ try{ await api("/api/playback/command",{method:"POST",body:JSON.stringify({slug,command:cmd,payload})}); refreshNight(); }catch(e){toast(e.message);} }
 async function toggleNight(){ try{ await api("/api/panel/night/"+encodeURIComponent(slug)+"/toggle",{method:"POST",body:JSON.stringify({open:!isOpen})}); refreshNight(); }catch(e){toast(e.message);} }
 async function qAct(action,itemId){ try{ await api("/api/panel/queue/action",{method:"POST",body:JSON.stringify({slug,action,itemId})}); refreshNight(); }catch(e){toast(e.message);} }
+async function clearQueue(){ await qAct("clear_queue",""); toast("Cola vaciada"); }
+
+async function toggleVenueType(){
+  const nextType = partyCfg.venueType==="party" ? "bar" : "party";
+  await saveParty({venueType:nextType});
+  toast(nextType==="party" ? "🎉 Modo Fiesta activado" : "🍸 Modo Bar activado");
+}
+async function saveParty(patch){
+  try{
+    const r = await api("/api/panel/party/"+encodeURIComponent(slug)+"/config",{method:"POST",body:JSON.stringify(patch)});
+    partyCfg = r.partyConfig;
+    refreshNight();
+  }catch(e){toast(e.message);}
+}
+async function reloadVotes(){ try{ const r=await api("/api/panel/party/"+encodeURIComponent(slug)+"/reload-votes",{method:"POST",body:"{}"}); toast("Votos recargados ("+r.targetCredits+")"); }catch(e){toast(e.message);} }
+async function launchDuel(){ try{ await api("/api/panel/party/"+encodeURIComponent(slug)+"/duel",{method:"POST",body:JSON.stringify({durationSeconds:30})}); toast("⚔️ Duelo lanzado en TV y celulares"); refreshNight(); }catch(e){toast(e.message);} }
+async function resolveDuel(){ try{ const r=await api("/api/panel/party/"+encodeURIComponent(slug)+"/duel",{method:"POST",body:JSON.stringify({action:"resolve"})}); toast("🏆 Ganó: "+(r.winner?.title||"")); refreshNight(); }catch(e){toast(e.message);} }
+async function spinRoulette(){ try{ const r=await api("/api/panel/party/"+encodeURIComponent(slug)+"/roulette",{method:"POST",body:"{}"}); toast("🎡 Ruleta: "+(r.activeRoulette?.winner?.title||"")); refreshNight(); }catch(e){toast(e.message);} }
+async function clearPartyGames(){ try{ await api("/api/panel/party/"+encodeURIComponent(slug)+"/clear",{method:"POST",body:"{}"}); toast("Juegos limpiados"); refreshNight(); }catch(e){toast(e.message);} }
 
 async function searchYt(){
   const q=ytQuery.value.trim(); if(!q) return;
@@ -332,52 +599,70 @@ async function searchYt(){
       <div class="item">
         <div style="min-width:0;flex:1"><div class="title">${esc(t.title)}</div><div class="sub">${esc(t.artist)}</div></div>
         <div class="row">
-          <button class="btn btn-primary" onclick="pickYt(${idx},'play_now')">▶ Ya</button>
-          <button class="btn" onclick="pickYt(${idx},'enqueue')">+ Cola</button>
+          <button class="btn btn-sm btn-primary" onclick="pickYt(${idx},'play_now')">▶ Ya</button>
+          <button class="btn btn-sm" onclick="pickYt(${idx},'enqueue')">+ Cola</button>
         </div>
       </div>`).join("");
   }catch(e){ytResults.innerHTML='<div class="muted">'+esc(e.message)+'</div>';}
 }
 async function pickYt(idx,cmd){ const t=window._ytRes[idx]; if(!t)return; await sendCmd(cmd,{track:t}); toast(cmd==="play_now"?"Reproduciendo en TV":"Agregado a la cola"); }
 
-async function setDisplayMode(m){ try{ await api("/api/tv/display-config",{method:"POST",body:JSON.stringify({slug,config:{mode:m}})}); toast("Modo "+m); }catch(e){toast(e.message);} }
+async function setDisplayCfg(cfg){ try{ await api("/api/tv/display-config",{method:"POST",body:JSON.stringify({slug,config:cfg})}); toast("TV actualizada"); }catch(e){toast(e.message);} }
 async function confirmPin(){ try{ await api("/api/tv/pair",{method:"POST",body:JSON.stringify({action:"confirm",slug,code:pairPinInput.value})}); pairPinInput.value=""; toast("TV vinculada"); refreshNight(); }catch(e){toast(e.message);} }
 async function revokeDev(id){ try{ await api("/api/tv/pair",{method:"POST",body:JSON.stringify({action:"revoke",deviceId:id})}); refreshNight(); }catch(e){toast(e.message);} }
 async function genCode(){ try{ const r=await api("/api/panel/codes",{method:"POST",body:JSON.stringify({slug,credits:Number(codeCredits.value||5),maxUses:1})}); toast("Código: "+r.code); refreshNight(); }catch(e){toast(e.message);} }
 
 function setTab(name,el){
-  ["search","queue","tvs","codes"].forEach(n=>document.getElementById("tab-"+n).classList.toggle("hidden",n!==name));
+  ["search","queue","party","tvs","codes"].forEach(n=>document.getElementById("tab-"+n).classList.toggle("hidden",n!==name));
   document.querySelectorAll(".tab").forEach(t=>t.classList.remove("active"));
-  el.classList.add("active");
+  if(el) el.classList.add("active");
 }
-function openLicModal(){ document.getElementById("licModal").style.display="flex"; }
+function openLicModal(){ openModal("licModal"); }
 async function activateLic(){ try{ const r=await api("/api/local/license",{method:"POST",body:JSON.stringify({licenseKey:licKeyInput.value})}); updateLicBadge(r); closeModal("licModal"); toast("Licencia activada"); }catch(e){toast(e.message);} }
 
-function openEqModal(){ renderEq(); document.getElementById("eqModal").style.display="flex"; }
+function openKaraokeModal(){ openModal("karaokeModal"); }
+async function toggleKaraokeMain(){ await sendCmd("set_karaoke_mode",{enabled:!curKaraoke}); toast(!curKaraoke?"Karaoke Activado":"Karaoke Desactivado"); }
+async function sendKaraokeOverride(mode){ try{ await api("/api/panel/karaoke/"+encodeURIComponent(slug),{method:"POST",body:JSON.stringify({action:"override",mode})}); toast("Karaoke: "+mode); }catch(e){toast(e.message);} }
+async function sendKaraokeOffset(sec){ try{ await api("/api/panel/karaoke/"+encodeURIComponent(slug),{method:"POST",body:JSON.stringify({action:"offset",offsetSec:sec})}); toast("Offset "+sec+"s"); }catch(e){toast(e.message);} }
+
+function openDedicationModal(){ openModal("dedicationModal"); }
+function pickDedStyle(s,el){
+  dedStyle=s;
+  document.querySelectorAll("#dedStyleRow .pill").forEach(p=>p.classList.remove("pill-party"));
+  el.classList.add("pill-party");
+}
+async function sendDedicationNow(){
+  try{
+    await api("/api/panel/party/"+encodeURIComponent(slug)+"/dedication",{method:"POST",body:JSON.stringify({guestName:dedAuthor.value,message:dedMsg.value,style:dedStyle,repeats:2})});
+    dedMsg.value=""; closeModal("dedicationModal"); toast("💌 Dedicatoria enviada a TV");
+  }catch(e){toast(e.message);}
+}
+
+function openEqModal(){ renderEq(); openModal("eqModal"); }
 function toggleEq(){ eq.enabled=!eq.enabled; renderEq(); }
 function onPreampInput(val){
   if(val>6 && !eq.boostDisclaimerAccepted){
-    pendingBoost=val; eq.preampDb=6; document.getElementById("eqDisclaimerBox").classList.remove("hidden"); renderEq(); return;
+    pendingBoost=val; eq.preampDb=6; eqDisclaimerBox.classList.remove("hidden"); renderEq(); return;
   }
   eq.enabled=true; eq.preampDb=val; renderEq();
 }
-function cancelBoost(){ pendingBoost=null; document.getElementById("eqDisclaimerBox").classList.add("hidden"); }
+function cancelBoost(){ pendingBoost=null; eqDisclaimerBox.classList.add("hidden"); }
 function acceptBoost(){
-  if(!document.getElementById("eqDiscCheck").checked){ toast("Marcá la casilla primero"); return; }
+  if(!eqDiscCheck.checked){ toast("Marcá la casilla primero"); return; }
   eq.boostDisclaimerAccepted=true; eq.boostDisclaimerAcceptedAt=new Date().toISOString(); eq.enabled=true;
   eq.preampDb=pendingBoost||9; pendingBoost=null;
-  document.getElementById("eqDisclaimerBox").classList.add("hidden"); renderEq();
+  eqDisclaimerBox.classList.add("hidden"); renderEq();
 }
 function resetEq(){ eq.enabled=false; eq.preampDb=0; BANDS.forEach(([id])=>eq.bands[id]=0); renderEq(); }
 function renderEq(){
   eqEnableBtn.textContent=eq.enabled?"EQ ON":"EQ OFF";
-  eqEnableBtn.className="btn "+(eq.enabled?"btn-primary":"");
+  eqEnableBtn.className="btn btn-sm "+(eq.enabled?"btn-primary":"");
   eqPreamp.value=eq.preampDb;
   eqPreampLbl.textContent=(eq.preampDb>0?"+":"")+Number(eq.preampDb).toFixed(1)+" dB";
   eqBandsBox.innerHTML=BANDS.map(([id,lbl])=>`
     <div class="eq-band">
-      <div style="font-size:12px;font-weight:700">${lbl}</div>
-      <div style="font-size:11px;color:var(--cyan);margin:2px 0">${(eq.bands[id]>0?"+":"")+Number(eq.bands[id]).toFixed(1)} dB</div>
+      <div style="font-size:13px;font-weight:700">${lbl}</div>
+      <div style="font-size:12px;color:var(--cyan);margin:4px 0">${(eq.bands[id]>0?"+":"")+Number(eq.bands[id]).toFixed(1)} dB</div>
       <input type="range" min="-12" max="12" step="0.5" value="${eq.bands[id]}" oninput="eq.enabled=true;eq.bands['${id}']=Number(this.value);renderEq()" />
     </div>`).join("");
 }

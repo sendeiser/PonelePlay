@@ -17,13 +17,13 @@ export async function GET(req: NextRequest) {
   return NextResponse.json(
     {
       ok: true,
-      versionCode: 1,
-      versionName: "1.0.0",
+      versionCode: 2,
+      versionName: "1.1.0",
       apkUrl,
       releaseNotes:
-        "PonelePlay Servidor Android v1.0.0: servidor local Ktor + SQLite + WebSocket Sync + QR Invitados /p/ y Cabina embebida para operar sin PC.",
+        "PonelePlay Servidor Android v1.1.0: Cabina local completa con Modo Fiesta (Duelos, Ruleta, Turbo, Dedicatorias), Karaoke y modales móviles amplios.",
       mandatory: false,
-      publishedAt: "2026-12-06T22:00:00.000Z",
+      publishedAt: "2026-12-06T22:50:00.000Z",
     },
     {
       headers: {
