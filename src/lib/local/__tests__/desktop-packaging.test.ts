@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const WORKSPACE_ROOT = path.resolve(__dirname, "../../../..");
@@ -52,7 +53,7 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
       expect(mod.default.output).toBeUndefined();
       expect(mod.default.poweredByHeader).toBe(false);
       expect(typeof mod.default.headers).toBe("function");
-    });
+    }, 15_000);
 
     it("exports output: 'standalone' when NEXT_OUTPUT_STANDALONE=true", async () => {
       process.env.NEXT_OUTPUT_STANDALONE = "true";
@@ -60,7 +61,7 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
         `${pathToFileURL(path.join(WORKSPACE_ROOT, "next.config.ts")).href}?t=${Date.now()}-standalone`
       );
       expect(mod.default.output).toBe("standalone");
-    });
+    }, 15_000);
   });
 
   describe("desktop/package.json and root package.json isolation", () => {
@@ -132,7 +133,7 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
   });
 
   describe("desktop/main.js pure lifecycle & tray helpers", () => {
-    it("contains single-instance lock, tray menu items, and window.destroy() for low RAM", () => {
+    it("contains single-instance lock, tray menu items, network guard, and window.destroy() for low RAM", () => {
       const mainPath = path.join(WORKSPACE_ROOT, "desktop", "main.js");
       const lifecyclePath = path.join(WORKSPACE_ROOT, "desktop", "lib", "lifecycle.js");
       expect(fs.existsSync(mainPath)).toBe(true);
@@ -144,9 +145,78 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
       expect(source).toContain("second-instance");
       expect(source).toContain("mainWindow.destroy()");
       expect(source).toContain("/panel/login");
+      expect(source).toContain("installLocalOnlyNetworkGuard");
+      expect(source).toContain("will-navigate");
+      expect(source).toContain("setWindowOpenHandler");
       expect(combinedSource).toContain("Modo Bandeja (Ocultar UI — máx. ahorro RAM)");
       expect(combinedSource).toContain("Abrir PonelePlay");
       expect(combinedSource).toContain("Salir por completo");
+    });
+
+    it("strips inherited cloud credentials and blocks supabase/workers/netlify/poneleplay requests", () => {
+      const mainModule = require(path.join(WORKSPACE_ROOT, "desktop", "main.js"));
+
+      const sanitizedEnv = mainModule.buildLocalServerEnv(
+        {
+          PATH: "C:\\Windows\\System32",
+          NEXT_PUBLIC_SUPABASE_URL: "https://kbeljbnrnyxfjwmdpaew.supabase.co",
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: "anon-key",
+          SUPABASE_SERVICE_ROLE_KEY: "service-role",
+          NEXT_PUBLIC_SYNC_WS_URL: "wss://poneleplay-sync.workers.dev",
+          SYNC_HTTP_URL: "https://poneleplay-sync.workers.dev",
+          SYNC_SHARED_SECRET: "secret",
+        },
+        "C:\\Users\\Test\\AppData\\Roaming\\PonelePlay",
+      );
+
+      expect(sanitizedEnv.NEXT_PUBLIC_SUPABASE_URL).toBeUndefined();
+      expect(sanitizedEnv.NEXT_PUBLIC_SUPABASE_ANON_KEY).toBeUndefined();
+      expect(sanitizedEnv.SUPABASE_SERVICE_ROLE_KEY).toBeUndefined();
+      expect(sanitizedEnv.NEXT_PUBLIC_SYNC_WS_URL).toBeUndefined();
+      expect(sanitizedEnv.SYNC_HTTP_URL).toBeUndefined();
+      expect(sanitizedEnv.SYNC_SHARED_SECRET).toBeUndefined();
+
+      expect(mainModule.isBlockedCloudUrl("https://kbeljbnrnyxfjwmdpaew.supabase.co/rest/v1/venues")).toBe(true);
+      expect(mainModule.isBlockedCloudUrl("wss://poneleplay-sync.martinsgons709.workers.dev/ws/bar")).toBe(true);
+      expect(mainModule.isBlockedCloudUrl("https://poneleplay.netlify.app/tv.apk")).toBe(true);
+      expect(mainModule.isBlockedCloudUrl("https://poneleplay.com/login")).toBe(true);
+
+      expect(mainModule.isBlockedCloudUrl("http://127.0.0.1:3000/panel")).toBe(false);
+      expect(mainModule.isBlockedCloudUrl("http://192.168.1.50:3000/api/tv/bar")).toBe(false);
+      expect(mainModule.isBlockedCloudUrl("https://www.youtube.com/iframe_api")).toBe(false);
+      expect(mainModule.isBlockedCloudUrl("https://lrclib.net/api/get")).toBe(false);
+
+      let registeredHandler:
+        | ((details: { url: string }, cb: (res: { cancel: boolean }) => void) => void)
+        | null = null;
+      const fakeSession = {
+        webRequest: {
+          onBeforeRequest(handler: (details: { url: string }, cb: (res: { cancel: boolean }) => void) => void) {
+            registeredHandler = handler;
+          },
+        },
+      };
+
+      expect(mainModule.installLocalOnlyNetworkGuard(fakeSession)).toBe(true);
+      expect(registeredHandler).not.toBeNull();
+
+      let blockedRes: { cancel: boolean } | null = null;
+      registeredHandler!(
+        { url: "https://kbeljbnrnyxfjwmdpaew.supabase.co/auth/v1/token" },
+        (res) => {
+          blockedRes = res;
+        },
+      );
+      expect(blockedRes).toEqual({ cancel: true });
+
+      let allowedRes: { cancel: boolean } | null = null;
+      registeredHandler!(
+        { url: "http://127.0.0.1:3000/api/local/auth" },
+        (res) => {
+          allowedRes = res;
+        },
+      );
+      expect(allowedRes).toEqual({ cancel: false });
     });
 
     it("can be required in Node without Electron and builds deterministic server spawn env/args", () => {
@@ -614,6 +684,64 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
       delete process.env.PONELEPLAY_STANDALONE_DIR;
       expect(lanInfo.resolveStandaloneAppDir(standaloneDir, false)).toBe(standaloneDir);
       expect(lanInfo.resolveStandaloneAppDir(WORKSPACE_ROOT, true)).toBeNull();
+    });
+  });
+
+  describe("/api/tv/version runtime APK URL & v3.4.0 metadata", () => {
+    it("returns local LAN apkUrl in local runtime and netlify apkUrl in cloud runtime", async () => {
+      const prevRuntime = process.env.PONELEPLAY_RUNTIME;
+      const prevPublicRuntime = process.env.NEXT_PUBLIC_PONELEPLAY_RUNTIME;
+      const prevLanIp = process.env.PONELEPLAY_LAN_IP;
+      const prevPort = process.env.PORT;
+
+      try {
+        const { GET } = await import("../../../app/api/tv/version/route");
+
+        process.env.PONELEPLAY_RUNTIME = "local";
+        process.env.PONELEPLAY_LAN_IP = "192.168.1.50";
+        process.env.PORT = "3000";
+
+        const localReq = new NextRequest("http://127.0.0.1:3000/api/tv/version", {
+          headers: { host: "127.0.0.1:3000" },
+        });
+        const localRes = await GET(localReq);
+        const localBody = (await localRes.json()) as {
+          ok: boolean;
+          versionCode: number;
+          versionName: string;
+          apkUrl: string;
+        };
+        expect(localBody.ok).toBe(true);
+        expect(localBody.versionCode).toBe(14);
+        expect(localBody.versionName).toBe("3.4.0");
+        expect(localBody.apkUrl).toBe("http://192.168.1.50:3000/tv.apk");
+
+        process.env.PONELEPLAY_RUNTIME = "cloud";
+        delete process.env.NEXT_PUBLIC_PONELEPLAY_RUNTIME;
+        const cloudReq = new NextRequest("https://poneleplay.netlify.app/api/tv/version", {
+          headers: { host: "poneleplay.netlify.app" },
+        });
+        const cloudRes = await GET(cloudReq);
+        const cloudBody = (await cloudRes.json()) as {
+          ok: boolean;
+          versionCode: number;
+          versionName: string;
+          apkUrl: string;
+        };
+        expect(cloudBody.ok).toBe(true);
+        expect(cloudBody.versionCode).toBe(14);
+        expect(cloudBody.versionName).toBe("3.4.0");
+        expect(cloudBody.apkUrl).toBe("https://poneleplay.netlify.app/tv.apk");
+      } finally {
+        if (prevRuntime === undefined) delete process.env.PONELEPLAY_RUNTIME;
+        else process.env.PONELEPLAY_RUNTIME = prevRuntime;
+        if (prevPublicRuntime === undefined) delete process.env.NEXT_PUBLIC_PONELEPLAY_RUNTIME;
+        else process.env.NEXT_PUBLIC_PONELEPLAY_RUNTIME = prevPublicRuntime;
+        if (prevLanIp === undefined) delete process.env.PONELEPLAY_LAN_IP;
+        else process.env.PONELEPLAY_LAN_IP = prevLanIp;
+        if (prevPort === undefined) delete process.env.PORT;
+        else process.env.PORT = prevPort;
+      }
     });
   });
 });

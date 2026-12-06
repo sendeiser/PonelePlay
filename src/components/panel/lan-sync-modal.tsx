@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import type { SyncStatusState } from "@/lib/sync/client";
 import type { SyncPreferenceMode } from "@/lib/sync/protocol";
+import { isClientLocalRuntime } from "@/lib/local/client-runtime";
 
 interface LanSyncModalProps {
   isOpen: boolean;
@@ -49,10 +50,14 @@ export function LanSyncModal({
 
   if (!isOpen) return null;
 
+  const localRuntime = isClientLocalRuntime();
   const isDirect = syncStatus.transport === "direct";
   const isLan = syncStatus.transport === "lan";
-  const isCloud = syncStatus.transport === "cloud";
-  const prefMode = syncStatus.preferenceMode ?? "cloud";
+  const isCloud = !localRuntime && syncStatus.transport === "cloud";
+  const prefMode =
+    localRuntime && (syncStatus.preferenceMode === "cloud" || syncStatus.preferenceMode === "auto")
+      ? "lan"
+      : (syncStatus.preferenceMode ?? (localRuntime ? "lan" : "cloud"));
   const tvCount = syncStatus.presence?.tvCount ?? 0;
   const bridgeCount = syncStatus.presence?.bridgeCount ?? 0;
   const lanEndpoints = syncStatus.lanEndpoints ?? [];
@@ -129,7 +134,9 @@ export function LanSyncModal({
                 Modos de Sincronización Cabina ↔ TV
               </h2>
               <p className="text-xs text-th-muted truncate">
-                Elegí cómo sincronizar música y video (Cloud estable, Directo P2P o Hub LAN)
+                {localRuntime
+                  ? "Sincronización 100 % local en tu red Wi-Fi (sin nube ni internet)"
+                  : "Elegí cómo sincronizar música y video (Cloud estable, Directo P2P o Hub LAN)"}
               </p>
             </div>
           </div>
@@ -226,7 +233,11 @@ export function LanSyncModal({
                   <Radio className="size-3.5 text-th-emerald" />
                   Hub PC:{" "}
                   <strong className="text-th-text">
-                    {isLan || bridgeCount > 0 ? "Conectado + Espejo Cloud" : "Buscando..."}
+                    {isLan || bridgeCount > 0
+                      ? localRuntime
+                        ? "Conectado (100 % Local)"
+                        : "Conectado + Espejo Cloud"
+                      : "Buscando..."}
                   </strong>
                 </span>
               )}
@@ -239,42 +250,44 @@ export function LanSyncModal({
             </p>
           )}
 
-          {/* Mode Option 1: Cloud Estable (Default) */}
-          <div
-            className={`rounded-xl p-4 border transition-all ${
-              prefMode === "cloud"
-                ? "bg-th-accent-soft/25 border-th-accent/50"
-                : "bg-th-shell/60 border-th-border hover:border-th-border-strong"
-            }`}
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="space-y-1 min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <Cloud className="size-4 text-th-accent shrink-0" />
-                  <span className="font-semibold text-th-text">
-                    1. Modo Cloud Estable
-                  </span>
-                  <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-th-accent-soft text-th-accent">
-                    Por defecto
-                  </span>
+          {/* Mode Option 1: Cloud Estable (Default in Cloud, hidden in 100% Local Desktop) */}
+          {!localRuntime && (
+            <div
+              className={`rounded-xl p-4 border transition-all ${
+                prefMode === "cloud"
+                  ? "bg-th-accent-soft/25 border-th-accent/50"
+                  : "bg-th-shell/60 border-th-border hover:border-th-border-strong"
+              }`}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <Cloud className="size-4 text-th-accent shrink-0" />
+                    <span className="font-semibold text-th-text">
+                      1. Modo Cloud Estable
+                    </span>
+                    <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-th-accent-soft text-th-accent">
+                      Por defecto
+                    </span>
+                  </div>
+                  <p className="text-xs text-th-secondary leading-relaxed">
+                    Sincroniza mediante Cloudflare en cualquier red (Wi-Fi, celulares o Smart TV) sin conexiones locales ni bloqueos del navegador en Netlify.
+                  </p>
                 </div>
-                <p className="text-xs text-th-secondary leading-relaxed">
-                  Sincroniza mediante Cloudflare en cualquier red (Wi-Fi, celulares o Smart TV) sin conexiones locales ni bloqueos del navegador en Netlify.
-                </p>
+                <button
+                  type="button"
+                  onClick={() => handleChooseMode("cloud")}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold shrink-0 transition-colors cursor-pointer ${
+                    prefMode === "cloud"
+                      ? "bg-th-accent text-white"
+                      : "bg-th-card hover:bg-th-card-hover border border-th-border text-th-text"
+                  }`}
+                >
+                  {prefMode === "cloud" ? "Activo" : "Elegir Cloud"}
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => handleChooseMode("cloud")}
-                className={`px-3 py-1.5 rounded-xl text-xs font-semibold shrink-0 transition-colors cursor-pointer ${
-                  prefMode === "cloud"
-                    ? "bg-th-accent text-white"
-                    : "bg-th-card hover:bg-th-card-hover border border-th-border text-th-text"
-                }`}
-              >
-                {prefMode === "cloud" ? "Activo" : "Elegir Cloud"}
-              </button>
             </div>
-          </div>
+          )}
 
           {/* Mode Option 2: Modo Directo P2P (NEW · 1 Click · Zero Downloads) */}
           <div
@@ -296,8 +309,22 @@ export function LanSyncModal({
                   </span>
                 </div>
                 <p className="text-xs text-th-secondary leading-relaxed">
-                  Envía los tiempos directo Cabina ↔ Pantalla Web (<code className="text-th-text">/tv</code> o{" "}
-                  <code className="text-th-text">/player</code>) por WebRTC Wi-Fi (~2 ms) o pestañas locales (&lt;1 ms), manteniendo la Nube abierta en paralelo para que Netlify nunca se corte ni falle.
+                  {localRuntime ? (
+                    <>
+                      Envía los tiempos directo Cabina ↔ Pantalla Web (
+                      <code className="text-th-text">/tv</code> o{" "}
+                      <code className="text-th-text">/player</code>) por WebRTC en tu Wi-Fi local
+                      (~2 ms) o pestañas locales (&lt;1 ms).
+                    </>
+                  ) : (
+                    <>
+                      Envía los tiempos directo Cabina ↔ Pantalla Web (
+                      <code className="text-th-text">/tv</code> o{" "}
+                      <code className="text-th-text">/player</code>) por WebRTC Wi-Fi (~2 ms) o
+                      pestañas locales (&lt;1 ms), manteniendo la Nube abierta en paralelo para que
+                      Netlify nunca se corte ni falle.
+                    </>
+                  )}
                 </p>
                 <div className="flex items-center gap-3 flex-wrap pt-0.5 text-[11px] text-th-muted">
                   <span className="inline-flex items-center gap-1">
@@ -342,11 +369,15 @@ export function LanSyncModal({
                 <div className="flex items-center gap-2 flex-wrap">
                   <Radio className="size-4 text-th-emerald shrink-0" />
                   <span className="font-semibold text-th-text">
-                    3. Hub LAN Local (.ZIP · Para Android TV APK)
+                    {localRuntime
+                      ? "Hub LAN Integrado (PonelePlay Desktop · Android TV)"
+                      : "3. Hub LAN Local (.ZIP · Para Android TV APK)"}
                   </span>
                 </div>
                 <p className="text-xs text-th-secondary leading-relaxed">
-                  Puente local opcional en Windows si usás la app de Android TV y querés latencia Wi-Fi &lt;2 ms. Con el espejo Cloud y permisos CORS Private Network corregidos ya no congela Netlify.
+                  {localRuntime
+                    ? "PonelePlay Desktop ya incluye el servidor WebSocket LAN integrado en tu red Wi-Fi (<2 ms, 100 % sin nube). Android TV se conecta automáticamente sin archivos .ZIP ni .BAT."
+                    : "Puente local opcional en Windows si usás la app de Android TV y querés latencia Wi-Fi <2 ms. Con el espejo Cloud y permisos CORS Private Network corregidos ya no congela Netlify."}
                 </p>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
@@ -378,46 +409,50 @@ export function LanSyncModal({
 
             {showLanAdvanced && (
               <div className="px-4 pb-4 pt-2 border-t border-th-border/60 space-y-2.5">
-                <ol className="space-y-1 text-xs text-th-secondary list-decimal list-inside">
-                  <li>
-                    Descargá <strong className="text-th-text">poneleplay-lan.zip</strong> y descomprimilo.
-                  </li>
-                  <li>
-                    Ejecutá <code className="px-1.5 py-0.5 rounded bg-th-card text-th-text font-mono">Iniciar-PonelePlay-LAN.bat</code>.
-                  </li>
-                </ol>
-                <div className="flex items-center gap-2 flex-wrap">
-                  <a
-                    href="/poneleplay-lan.zip"
-                    download="poneleplay-lan.zip"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-th-emerald text-white text-xs font-semibold shadow-sm hover:opacity-95 transition-opacity"
-                  >
-                    <Download className="size-3.5" />
-                    <span>Descargar Hub LAN (.ZIP)</span>
-                  </a>
-                  <button
-                    type="button"
-                    onClick={() => void handleProbe()}
-                    disabled={probing}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-th-card hover:bg-th-card-hover border border-th-border text-th-text text-xs font-semibold cursor-pointer disabled:opacity-50"
-                  >
-                    <RefreshCw className={`size-3.5 ${probing ? "animate-spin" : ""}`} />
-                    <span>{probing ? "Buscando..." : "Detectar Hub ahora"}</span>
-                  </button>
-                  {isLan && (
-                    <a
-                      href={`http://127.0.0.1:4321/tv?origin=${encodeURIComponent(
-                        typeof window !== "undefined" ? window.location.origin : "",
-                      )}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-th-card hover:bg-th-card-hover border border-th-border text-th-secondary hover:text-th-text text-xs font-medium"
-                    >
-                      <ExternalLink className="size-3.5" />
-                      <span>Portal LAN local</span>
-                    </a>
-                  )}
-                </div>
+                {!localRuntime && (
+                  <>
+                    <ol className="space-y-1 text-xs text-th-secondary list-decimal list-inside">
+                      <li>
+                        Descargá <strong className="text-th-text">poneleplay-lan.zip</strong> y descomprimilo.
+                      </li>
+                      <li>
+                        Ejecutá <code className="px-1.5 py-0.5 rounded bg-th-card text-th-text font-mono">Iniciar-PonelePlay-LAN.bat</code>.
+                      </li>
+                    </ol>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <a
+                        href="/poneleplay-lan.zip"
+                        download="poneleplay-lan.zip"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-th-emerald text-white text-xs font-semibold shadow-sm hover:opacity-95 transition-opacity"
+                      >
+                        <Download className="size-3.5" />
+                        <span>Descargar Hub LAN (.ZIP)</span>
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => void handleProbe()}
+                        disabled={probing}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-th-card hover:bg-th-card-hover border border-th-border text-th-text text-xs font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw className={`size-3.5 ${probing ? "animate-spin" : ""}`} />
+                        <span>{probing ? "Buscando..." : "Detectar Hub ahora"}</span>
+                      </button>
+                      {isLan && (
+                        <a
+                          href={`http://127.0.0.1:4321/tv?origin=${encodeURIComponent(
+                            typeof window !== "undefined" ? window.location.origin : "",
+                          )}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-th-card hover:bg-th-card-hover border border-th-border text-th-secondary hover:text-th-text text-xs font-medium"
+                        >
+                          <ExternalLink className="size-3.5" />
+                          <span>Portal LAN local</span>
+                        </a>
+                      )}
+                    </div>
+                  </>
+                )}
 
                 {lanEndpoints.length > 0 && (
                   <div className="pt-1 space-y-1.5">

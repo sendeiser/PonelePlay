@@ -4,6 +4,7 @@ import { useEffect, useState, useRef, useCallback } from "react";
 import Image from "next/image";
 import QRCode from "qrcode";
 import { Copy, Check, Download, Printer, X, Sparkles, Smartphone, Music2, Tv } from "lucide-react";
+import { getClientLanOrigin, isClientLocalRuntime } from "@/lib/local/client-runtime";
 
 interface PrintQrModalProps {
   isOpen: boolean;
@@ -23,9 +24,13 @@ export function PrintQrModal({
   const [generatingPng, setGeneratingPng] = useState(false);
   const printAreaRef = useRef<HTMLDivElement>(null);
 
-  const clientUrl = typeof window !== "undefined"
-    ? `${window.location.origin}/p/${slug}`
-    : `https://poneleplay.netlify.app/p/${slug}`;
+  const localRuntime = isClientLocalRuntime();
+  const lanOrigin = localRuntime ? getClientLanOrigin() : null;
+  const clientUrl = localRuntime
+    ? `${lanOrigin || (typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:3000")}/p/${slug}`
+    : typeof window !== "undefined"
+      ? `${window.location.origin}/p/${slug}`
+      : `https://poneleplay.netlify.app/p/${slug}`;
 
   useEffect(() => {
     if (!isOpen) return;

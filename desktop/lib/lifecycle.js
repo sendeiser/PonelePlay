@@ -6,6 +6,69 @@ const path = require("node:path");
 
 const DEFAULT_PORTS = Array.from({ length: 11 }, (_, idx) => 3000 + idx);
 
+const BLOCKED_CLOUD_HOSTS = [
+  "supabase.co",
+  "workers.dev",
+  "netlify.app",
+  "poneleplay.com",
+  "cloudflare.com",
+];
+
+const STRIPPED_CLOUD_ENV_VARS = [
+  "NEXT_PUBLIC_SUPABASE_URL",
+  "NEXT_PUBLIC_SUPABASE_ANON_KEY",
+  "SUPABASE_SERVICE_ROLE_KEY",
+  "NEXT_PUBLIC_SYNC_WS_URL",
+  "SYNC_HTTP_URL",
+  "SYNC_SHARED_SECRET",
+];
+
+/**
+ * Returns true when a URL targets PonelePlay cloud infrastructure (Supabase, Cloudflare Workers,
+ * Netlify, or poneleplay.com) so Electron Desktop can strictly enforce local-only connections.
+ */
+function isBlockedCloudUrl(urlString) {
+  if (typeof urlString !== "string" || !urlString.trim()) {
+    return false;
+  }
+  let parsed;
+  try {
+    parsed = new URL(urlString.trim());
+  } catch {
+    return false;
+  }
+  const protocol = parsed.protocol.toLowerCase();
+  if (
+    protocol !== "http:" &&
+    protocol !== "https:" &&
+    protocol !== "ws:" &&
+    protocol !== "wss:"
+  ) {
+    return false;
+  }
+  const hostname = parsed.hostname.toLowerCase().replace(/\.+$/, "");
+  if (!hostname) {
+    return false;
+  }
+  return BLOCKED_CLOUD_HOSTS.some(
+    (blocked) => hostname === blocked || hostname.endsWith(`.${blocked}`),
+  );
+}
+
+/**
+ * Installs a Chromium session webRequest filter that cancels outbound requests to PonelePlay cloud
+ * hosts while allowing local LAN, localhost, and media playback hosts (YouTube, LRCLIB, fonts).
+ */
+function installLocalOnlyNetworkGuard(targetSession) {
+  if (!targetSession || !targetSession.webRequest || typeof targetSession.webRequest.onBeforeRequest !== "function") {
+    return false;
+  }
+  targetSession.webRequest.onBeforeRequest((details, callback) => {
+    callback({ cancel: isBlockedCloudUrl(details?.url) });
+  });
+  return true;
+}
+
 /**
  * Builds the environment variables passed to `server/local-server.mjs` when
  * spawned from Electron via `ELECTRON_RUN_AS_NODE=1`.
@@ -23,6 +86,10 @@ function buildLocalServerEnv(baseEnv = process.env, dataDir, options = {}) {
     PONELEPLAY_DATA_DIR: dataDir,
     NODE_ENV: options.nodeEnv || "production",
   };
+
+  for (const key of STRIPPED_CLOUD_ENV_VARS) {
+    delete env[key];
+  }
 
   if (options.standaloneDir) {
     env.PONELEPLAY_STANDALONE_DIR = options.standaloneDir;
@@ -455,6 +522,10 @@ function createWindowLifecycleController({ createWindow, destroyWindow }) {
 
 module.exports = {
   DEFAULT_PORTS,
+  BLOCKED_CLOUD_HOSTS,
+  STRIPPED_CLOUD_ENV_VARS,
+  isBlockedCloudUrl,
+  installLocalOnlyNetworkGuard,
   needsExperimentalSqliteFlag,
   buildLocalServerEnv,
   resolveAppServerRoot,

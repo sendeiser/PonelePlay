@@ -1,3 +1,4 @@
+import { isClientLocalRuntime } from "@/lib/local/client-runtime";
 import {
   computeClockOffsetSample,
   mergeClockOffset,
@@ -60,6 +61,20 @@ export const RTC_CONFIGURATION: RTCConfiguration = {
   ],
   iceCandidatePoolSize: 2,
 };
+
+/**
+ * Returns WebRTC ICE config: pure local LAN host candidates (zero external STUN) in local runtime,
+ * and standard public STUN servers in cloud mode.
+ */
+export function getRtcConfiguration(): RTCConfiguration {
+  if (isClientLocalRuntime()) {
+    return {
+      iceServers: [],
+      iceCandidatePoolSize: 2,
+    };
+  }
+  return RTC_CONFIGURATION;
+}
 
 export interface DirectP2PManagerOptions {
   slug: string;
@@ -378,7 +393,7 @@ export class DirectP2PManager {
 
   private async initiateOfferToPeer(peerId: string): Promise<void> {
     this.closeRtcPeer(peerId, false);
-    const pc = new RTCPeerConnection(RTC_CONFIGURATION);
+    const pc = new RTCPeerConnection(getRtcConfiguration());
     const dc = pc.createDataChannel("poneleplay-direct", { ordered: true });
     const managed: ManagedRtcPeer = {
       peerId,
@@ -411,7 +426,7 @@ export class DirectP2PManager {
 
   private async acceptOfferFromMaster(peerId: string, sdp: string): Promise<void> {
     this.closeRtcPeer(peerId, false);
-    const pc = new RTCPeerConnection(RTC_CONFIGURATION);
+    const pc = new RTCPeerConnection(getRtcConfiguration());
     const managed: ManagedRtcPeer = {
       peerId,
       pc,

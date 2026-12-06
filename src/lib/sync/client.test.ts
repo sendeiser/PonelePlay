@@ -1,9 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   acquireSyncClient,
+  getSavedSyncPreferenceMode,
   releaseSyncClient,
+  setSavedSyncPreferenceMode,
+  SYNC_PREFERENCE_STORAGE_KEY,
   triggerRoomSyncRefresh,
 } from "./client";
+import { getRtcConfiguration } from "./webrtc-direct";
 import {
   getCachedPartyConfig,
   getCachedTvFeed,
@@ -365,5 +369,48 @@ describe("PoneleSyncClient & server-notify", () => {
         },
       },
     ]);
+  });
+
+  it("enforces strict local-only sync preferences and empty STUN servers when local runtime is active", () => {
+    process.env.NEXT_PUBLIC_SYNC_WS_URL = "wss://poneleplay-sync.workers.dev";
+    (globalThis as { __PONELEPLAY_RUNTIME__?: string }).__PONELEPLAY_RUNTIME__ = "local";
+    (globalThis as { __PONELEPLAY_LAN_PORT__?: number }).__PONELEPLAY_LAN_PORT__ = 3005;
+    vi.stubGlobal("location", new URL("http://127.0.0.1:3005/panel/bar-local"));
+
+    // Simulate stale "cloud" value left in localStorage from a prior cloud session
+    const store = new Map<string, string>([[SYNC_PREFERENCE_STORAGE_KEY, "cloud"]]);
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+      clear: () => {
+        store.clear();
+      },
+    });
+
+    expect(getSavedSyncPreferenceMode()).toBe("lan");
+
+    setSavedSyncPreferenceMode("cloud");
+    expect(store.get(SYNC_PREFERENCE_STORAGE_KEY)).toBe("lan");
+
+    const client = acquireSyncClient({ slug: "bar-local", role: "master", mode: "cloud" });
+    expect(client.getPreferenceMode()).toBe("lan");
+    client.setPreferenceMode("cloud");
+    expect(client.getPreferenceMode()).toBe("lan");
+    client.setRuntimeCloudWsUrl("wss://poneleplay-sync.workers.dev");
+
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(FakeWebSocket.instances[0].url).toContain("ws://127.0.0.1:3005/ws/bar-local");
+    expect(FakeWebSocket.instances[0].url).not.toContain("workers.dev");
+
+    // Local WebRTC must not ping Cloudflare/Google STUN servers
+    const rtcConfig = getRtcConfiguration();
+    expect(rtcConfig.iceServers).toEqual([]);
+
+    releaseSyncClient(client);
   });
 });

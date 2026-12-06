@@ -72,8 +72,16 @@ export default function RootLayout({
   const isLocal = isLocalRuntime();
   const lanPort =
     Number(process.env.PONELEPLAY_LAN_PORT || process.env.PORT || 3000) || 3000;
+  const configuredLanUrl = process.env.PONELEPLAY_LAN_URL?.trim() || "";
+  const configuredLanIp = process.env.PONELEPLAY_LAN_IP?.trim() || "";
+  const lanOrigin = isLocal
+    ? configuredLanUrl ||
+      (configuredLanIp && configuredLanIp !== "0.0.0.0"
+        ? `http://${configuredLanIp}:${lanPort}`
+        : "")
+    : "";
   const localRuntimeInitScript = isLocal
-    ? `window.__PONELEPLAY_RUNTIME__="local";window.__PONELEPLAY_LAN_PORT__=${lanPort};`
+    ? `window.__PONELEPLAY_RUNTIME__="local";window.__PONELEPLAY_LAN_PORT__=${lanPort};window.__PONELEPLAY_LAN_ORIGIN__=${JSON.stringify(lanOrigin)};`
     : null;
 
   return (

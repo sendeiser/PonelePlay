@@ -41,3 +41,18 @@ export function getClientLanPort(fallback = 4321): number {
   const parsed = Number(raw || fallback);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
+
+/**
+ * Resolves the LAN HTTP origin (e.g. `http://192.168.1.50:3000`) injected by RootLayout
+ * in local runtime so Electron Desktop (`http://127.0.0.1:3000`) can render LAN QR URLs.
+ */
+export function getClientLanOrigin(): string | null {
+  const g = globalThis as { __PONELEPLAY_LAN_ORIGIN__?: unknown };
+  if (typeof g.__PONELEPLAY_LAN_ORIGIN__ === "string") {
+    const trimmed = g.__PONELEPLAY_LAN_ORIGIN__.trim().replace(/\/+$/, "");
+    if (trimmed) {
+      return trimmed;
+    }
+  }
+  return null;
+}

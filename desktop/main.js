@@ -13,6 +13,8 @@ const {
   terminateChildProcess,
   createTrayMenuTemplate,
   createWindowLifecycleController,
+  isBlockedCloudUrl,
+  installLocalOnlyNetworkGuard,
 } = lifecycle;
 
 // Embedded 16x16 minimal PNG fallback icon so Tray works even without external icon assets
@@ -20,7 +22,7 @@ const FALLBACK_TRAY_ICON_DATA_URL =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAWUlEQVR42mNgGGjACMWMUEwQ/P9/kAAjAwMDAwMTAwMDk2IQP1DAgImBgYGBmYGBgYGBgZGBgYGBgYGBgYGRgeE/AwMDE5BgYGD4z8DAwMQw0AADAK6mCxG+2J1DAAAAAElFTkSuQmCC";
 
 function bootDesktopShell() {
-  const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain } = require("electron");
+  const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, session } = require("electron");
 
   let mainWindow = null;
   let tray = null;
@@ -67,6 +69,16 @@ function bootDesktopShell() {
           win.show();
         }
       });
+
+      win.webContents.on("will-navigate", (event, targetUrl) => {
+        if (isBlockedCloudUrl(targetUrl)) {
+          event.preventDefault();
+        }
+      });
+
+      win.webContents.setWindowOpenHandler(({ url: targetUrl }) =>
+        isBlockedCloudUrl(targetUrl) ? { action: "deny" } : { action: "allow" },
+      );
 
       win.on("close", onClose);
       win.on("closed", () => {
@@ -197,6 +209,7 @@ function bootDesktopShell() {
   ipcMain.on("poneleplay:quit", () => void quitCompletely());
 
   app.whenReady().then(async () => {
+    installLocalOnlyNetworkGuard(session.defaultSession);
     createTray();
     serverChild = spawnLocalServer();
 

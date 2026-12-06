@@ -23,10 +23,14 @@ export type SyncClientTransport = "lan" | "direct" | "cloud" | "connecting" | "o
 export const SYNC_PREFERENCE_STORAGE_KEY = "poneleplay_sync_mode";
 
 export function getSavedSyncPreferenceMode(): SyncPreferenceMode {
-  const defaultMode: SyncPreferenceMode = isClientLocalRuntime() ? "lan" : "cloud";
+  const local = isClientLocalRuntime();
+  const defaultMode: SyncPreferenceMode = local ? "lan" : "cloud";
   if (typeof window === "undefined") return defaultMode;
   try {
     const raw = window.localStorage?.getItem(SYNC_PREFERENCE_STORAGE_KEY);
+    if (local) {
+      return raw === "direct" ? "direct" : "lan";
+    }
     if (raw === "direct" || raw === "lan" || raw === "cloud") {
       return raw;
     }
@@ -39,7 +43,13 @@ export function getSavedSyncPreferenceMode(): SyncPreferenceMode {
 export function setSavedSyncPreferenceMode(mode: SyncPreferenceMode): void {
   if (typeof window === "undefined") return;
   try {
-    const normalized = mode === "direct" || mode === "lan" ? mode : "cloud";
+    const normalized = isClientLocalRuntime()
+      ? mode === "direct"
+        ? "direct"
+        : "lan"
+      : mode === "direct" || mode === "lan"
+        ? mode
+        : "cloud";
     window.localStorage?.setItem(SYNC_PREFERENCE_STORAGE_KEY, normalized);
   } catch {
     // Ignore storage access restrictions
@@ -237,8 +247,13 @@ export class PoneleSyncClient {
   }
 
   setPreferenceMode(mode: SyncPreferenceMode): void {
-    const normalized: Exclude<SyncPreferenceMode, "auto"> =
-      mode === "direct" || mode === "lan" ? mode : "cloud";
+    const normalized: Exclude<SyncPreferenceMode, "auto"> = isClientLocalRuntime()
+      ? mode === "direct"
+        ? "direct"
+        : "lan"
+      : mode === "direct" || mode === "lan"
+        ? mode
+        : "cloud";
     setSavedSyncPreferenceMode(normalized);
     if (this.preferenceMode === normalized) {
       this.emitStatus();
@@ -356,6 +371,7 @@ export class PoneleSyncClient {
   }
 
   setRuntimeCloudWsUrl(url?: string | null): void {
+    if (isClientLocalRuntime()) return;
     const normalized = normalizeSyncWsUrl(url);
     if (!normalized || normalized === this.runtimeCloudWsUrl) return;
     const prevEffective = getConfiguredCloudWsUrl(this.runtimeCloudWsUrl);
@@ -619,8 +635,11 @@ export class PoneleSyncClient {
       type: "room:snapshot_sync",
       tvFeed,
       anchor,
-      source:
-        this.activeTransport === "lan"
+      source: isClientLocalRuntime()
+        ? this.getEffectivePreferenceMode() === "direct"
+          ? "direct"
+          : "lan"
+        : this.activeTransport === "lan"
           ? "lan"
           : this.getEffectivePreferenceMode() === "direct"
             ? "direct"

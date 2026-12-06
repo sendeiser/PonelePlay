@@ -118,6 +118,18 @@ function markTokenVerified(tokenKey: string) {
 export async function middleware(request: NextRequest) {
   const response = NextResponse.next({ request });
 
+  if (
+    isLocalEdgeRuntime() &&
+    (request.nextUrl.pathname === "/login" || request.nextUrl.pathname === "/signup")
+  ) {
+    const loginUrl = new URL("/panel/login", request.url);
+    const pairCode = request.nextUrl.searchParams.get("pair_code");
+    const nextParam = request.nextUrl.searchParams.get("next");
+    if (pairCode) loginUrl.searchParams.set("pair_code", pairCode);
+    if (nextParam) loginUrl.searchParams.set("next", nextParam);
+    return NextResponse.redirect(loginUrl);
+  }
+
   if (request.nextUrl.pathname.startsWith("/panel")) {
     if (isLocalEdgeRuntime()) {
       if (
@@ -189,5 +201,5 @@ export async function middleware(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/panel/:path*"],
+  matcher: ["/panel/:path*", "/login", "/signup"],
 };
