@@ -285,10 +285,10 @@ class LocalHttpServerIntegrationTest {
             val opToken = setupRes.getString("token")
             val slug = setupRes.getJSONObject("user").getString("venueSlug")
 
-            // 1. TV version endpoint responds locally with v17
+            // 1. TV version endpoint responds locally with v18
             val (verCode, verJson) = getJson("$base/api/tv/version")
             assertEquals(200, verCode)
-            assertEquals(17, verJson.getInt("versionCode"))
+            assertEquals(18, verJson.getInt("versionCode"))
 
             // 2. Switch to Party Mode with 1-vote skip threshold
             val (cfgCode, cfgJson) = postJson(
@@ -342,6 +342,110 @@ class LocalHttpServerIntegrationTest {
             val (_, feedAfter) = getJson("$base/api/tv/$slug")
             assertEquals("Tema 2", feedAfter.getJSONObject("nowPlaying").getString("title"))
             assertTrue(feedAfter.isNull("activeSkipVote"))
+        } finally {
+            server.stop()
+            driver.close()
+        }
+    }
+
+    @Test
+    fun guestAutoJoinPreColaPromotionMyVoteAndActivityMetadataWork() {
+        val driver = JdbcSqliteDriver()
+        val license = LocalLicenseService(driver, "f".repeat(64)).apply { ensureInitialized() }
+        val auth = LocalAuthService(driver)
+        val repo = LocalVenueRepository(driver, license)
+        val sync = LocalSyncRoomEngine()
+        val yt = YouTubeSearchService(driver)
+
+        val server = LocalHttpServer(
+            authService = auth,
+            licenseService = license,
+            repo = repo,
+            youtubeSearch = yt,
+            syncEngine = sync,
+            assetLoader = { path -> "<html><body>$path</body></html>".toByteArray() }
+        )
+
+        val port = server.start(preferredPorts = emptyList(), bindPort = null)
+        assertTrue(port > 0)
+        val base = "http://127.0.0.1:$port"
+
+        try {
+            val (setupCode, setupRes) = postJson(
+                "$base/api/local/auth",
+                JSONObject()
+                    .put("action", "setup")
+                    .put("venueName", "Bar PreCola")
+                    .put("email", "precola@local.com")
+                    .put("password", "secret1234")
+            )
+            assertEquals(200, setupCode)
+            val opToken = setupRes.getString("token")
+            val slug = setupRes.getJSONObject("user").getString("venueSlug")
+
+            // Party Democratic with minVotesToQueue = 2
+            assertEquals(
+                200,
+                postJson(
+                    "$base/api/panel/party/$slug/config",
+                    JSONObject()
+                        .put("venueType", "party")
+                        .put("partyMode", "democratic")
+                        .put("votesPerGuest", 5)
+                        .put("minVotesToQueue", 2),
+                    opToken
+                ).first
+            )
+
+            // 1. Auto-join with empty displayName -> defaults to "Invitado"
+            val (joinCode, joinJson) = postJson("$base/api/guest/$slug/join", JSONObject().put("displayName", ""))
+            assertEquals(200, joinCode)
+            val g1Token = joinJson.getString("token")
+            val g1Id = joinJson.getString("participantId")
+            assertEquals("Invitado", joinJson.getString("displayName"))
+
+            // 2. Re-join with existing token updates displayName without creating a new participant
+            val (rejoinCode, rejoinJson) = postJson(
+                "$base/api/guest/$slug/join",
+                JSONObject().put("token", g1Token).put("displayName", "Franco Mesa 4")
+            )
+            assertEquals(200, rejoinCode)
+            assertEquals(g1Id, rejoinJson.getString("participantId"))
+            assertEquals("Franco Mesa 4", rejoinJson.getString("displayName"))
+
+            // 3. Guest 1 proposes a song -> starts in proposals (Pre-Cola) with voteCount=1, myVote=true
+            val trackA = JSONObject().put("title", "De Musica Ligera").put("artist", "Soda Stereo").put("youtubeVideoId", "soda1234567")
+            val (propCode, propRes) = postJson(
+                "$base/api/guest/$slug/propose",
+                JSONObject().put("token", g1Token).put("track", trackA).put("guestName", "Franco Mesa 4")
+            )
+            assertEquals(200, propCode)
+            val itemId = propRes.getString("itemId")
+
+            val (gFeed1Code, gFeed1) = getJson("$base/api/guest/$slug?token=$g1Token")
+            assertEquals(200, gFeed1Code)
+            assertEquals(2, gFeed1.getInt("effectiveThreshold"))
+            assertEquals(0, gFeed1.getJSONArray("queue").length())
+            assertEquals(1, gFeed1.getJSONArray("proposals").length())
+            val propObj = gFeed1.getJSONArray("proposals").getJSONObject(0)
+            assertEquals(itemId, propObj.getString("id"))
+            assertTrue(propObj.getBoolean("myVote"))
+            assertEquals(1, gFeed1.getJSONObject("participant").getInt("proposalsUsed"))
+
+            // 4. Guest 2 votes on the Pre-Cola track -> graduates to active queue ("En Salon")
+            val (_, g2Join) = postJson("$base/api/guest/$slug/join", JSONObject().put("displayName", "Sofi"))
+            val g2Token = g2Join.getString("token")
+            val (voteCode, voteJson) = postJson(
+                "$base/api/guest/$slug/vote",
+                JSONObject().put("token", g2Token).put("itemId", itemId)
+            )
+            assertEquals(200, voteCode)
+            assertEquals(2, voteJson.getInt("voteCount"))
+
+            val (_, gFeedAfter) = getJson("$base/api/guest/$slug?token=$g2Token")
+            assertEquals(1, gFeedAfter.getJSONArray("queue").length())
+            assertEquals(0, gFeedAfter.getJSONArray("proposals").length())
+            assertTrue(gFeedAfter.getJSONArray("queue").getJSONObject(0).getBoolean("myVote"))
         } finally {
             server.stop()
             driver.close()

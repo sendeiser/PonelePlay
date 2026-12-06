@@ -198,11 +198,20 @@ class LocalVenueRepository(
         val anchorMs = curTrack?.optLong("anchorTimestampMs", nowMs) ?: nowMs
         val displayCfg = buildDisplayConfigJson(playRow)
 
+        val cfg = parsePartyConfig(venue, nowMs)
+        val effectiveThreshold = if (cfg.optString("venueType", "bar") == "party") {
+            cfg.optInt("minVotesToQueue", 1).coerceAtLeast(1)
+        } else {
+            5
+        }
+
         val queueArr = JSONArray()
+        val proposalsArr = JSONArray()
         if (nightId != null) {
             val rows = driver.query(
                 """
-                SELECT q.id AS item_id, q.track_id, q.vote_count, q.boost_score, q.guest_name, q.dedication, q.is_karaoke,
+                SELECT q.id AS item_id, q.track_id, q.vote_count, q.boost_score, q.proposed_by_participant_id,
+                       q.guest_name, q.dedication, q.is_karaoke,
                        t.title, t.artist, t.source, t.duration_seconds, t.youtube_video_id, t.storage_path, t.thumbnail_url
                 FROM queue_items q
                 JOIN tracks t ON t.id = q.track_id
@@ -212,8 +221,14 @@ class LocalVenueRepository(
                 """.trimIndent(),
                 listOf(nightId)
             )
-            rows.forEachIndexed { idx, r ->
-                queueArr.put(JSONObject().apply {
+            for (r in rows) {
+                val voteCount = r.intVal("vote_count", 0)
+                val boostScore = r.intVal("boost_score", 0)
+                val isGraduated = r.str("proposed_by_participant_id").isNullOrBlank() ||
+                    boostScore > 0 ||
+                    voteCount >= effectiveThreshold
+                val targetArr = if (isGraduated) queueArr else proposalsArr
+                targetArr.put(JSONObject().apply {
                     put("id", r.reqStr("item_id"))
                     put("trackId", r.reqStr("track_id"))
                     put("title", r.reqStr("title"))
@@ -223,8 +238,9 @@ class LocalVenueRepository(
                     putNullableStr("storagePath", r.str("storage_path"))
                     putNullableStr("thumbnailUrl", r.str("thumbnail_url"))
                     put("durationSeconds", r.intVal("duration_seconds", 210))
-                    put("voteCount", r.intVal("vote_count", 0))
-                    put("position", idx + 1)
+                    put("voteCount", voteCount)
+                    put("neededVotes", effectiveThreshold)
+                    put("position", targetArr.length() + 1)
                     put("isKaraoke", r.boolVal("is_karaoke", false))
                     putNullableStr("guestName", r.str("guest_name"))
                     putNullableStr("dedication", r.str("dedication"))
@@ -255,7 +271,6 @@ class LocalVenueRepository(
             }
         }
 
-        val cfg = parsePartyConfig(venue, nowMs)
         val curItemId = curTrack?.optString("itemId", "").orEmpty()
         val curTrackId = curTrack?.optString("trackId", "").orEmpty()
         val publicCfg = JSONObject(cfg.toString()).apply {
@@ -284,6 +299,7 @@ class LocalVenueRepository(
                 put("venueType", cfg.optString("venueType", "bar"))
             })
             put("partyConfig", publicCfg)
+            put("effectiveThreshold", effectiveThreshold)
             put("isOpen", nightId != null)
             put("playback", JSONObject().apply {
                 put("isPaused", playRow.boolVal("is_paused", false))
@@ -303,7 +319,7 @@ class LocalVenueRepository(
             })
             if (nowPlayingObj != null) put("nowPlaying", nowPlayingObj) else put("nowPlaying", JSONObject.NULL)
             put("queue", queueArr)
-            put("proposals", JSONArray())
+            put("proposals", proposalsArr)
             if (activeDuelOut != null) put("activeDuel", activeDuelOut) else put("activeDuel", JSONObject.NULL)
             if (activeRouletteOut != null) put("activeRoulette", activeRouletteOut) else put("activeRoulette", JSONObject.NULL)
             if (activeSkipOut != null) put("activeSkipVote", activeSkipOut) else put("activeSkipVote", JSONObject.NULL)
@@ -451,16 +467,23 @@ class LocalVenueRepository(
                         listOf(nowIso, nightId)
                     )
                     clearActiveSkipVote(venueId)
+                    val skipCfg = parsePartyConfig(venue, nowMs)
+                    val skipThreshold = if (skipCfg.optString("venueType", "bar") == "party") {
+                        skipCfg.optInt("minVotesToQueue", 1).coerceAtLeast(1)
+                    } else {
+                        5
+                    }
                     val nextRow = driver.queryOne(
                         """
                         SELECT q.*, t.title, t.artist, t.source, t.duration_seconds, t.youtube_video_id, t.storage_path, t.thumbnail_url
                         FROM queue_items q
                         JOIN tracks t ON t.id = q.track_id
                         WHERE q.night_session_id = ? AND q.status = 'queued'
-                        ORDER BY (q.vote_count + q.boost_score) DESC, q.created_at ASC
+                        ORDER BY (CASE WHEN q.proposed_by_participant_id IS NULL OR q.boost_score > 0 OR q.vote_count >= ? THEN 1 ELSE 0 END) DESC,
+                                 (q.vote_count + q.boost_score) DESC, q.created_at ASC
                         LIMIT 1
                         """.trimIndent(),
-                        listOf(nightId)
+                        listOf(nightId, skipThreshold)
                     )
                     if (nextRow != null) {
                         val nextItemId = nextRow.reqStr("id")
@@ -744,9 +767,30 @@ class LocalVenueRepository(
 
     // ==================== GUESTS, VOTES & CREDITS ====================
 
-    fun joinGuest(slug: String, displayNameRaw: String, nowMs: Long = System.currentTimeMillis()): JSONObject {
+    fun joinGuest(
+        slug: String,
+        displayNameRaw: String,
+        existingToken: String? = null,
+        nowMs: Long = System.currentTimeMillis()
+    ): JSONObject {
         val venue = getVenueBySlug(slug) ?: throw LocalVenueException(404, "VENUE_NOT_FOUND", "Local no encontrado.")
         val venueId = venue.reqStr("id")
+        val existing = getParticipantByToken(slug, existingToken)
+        if (existing != null) {
+            val cleanNewName = displayNameRaw.trim().take(32)
+            val finalName = if (cleanNewName.isNotEmpty()) {
+                driver.exec("UPDATE participants SET display_name = ? WHERE id = ?", listOf(cleanNewName, existing.reqStr("id")))
+                cleanNewName
+            } else existing.reqStr("display_name", "Invitado")
+            return JSONObject().apply {
+                put("ok", true)
+                put("participantId", existing.reqStr("id"))
+                put("token", existing.reqStr("token"))
+                put("displayName", finalName)
+                put("credits", existing.intVal("credits", 0))
+            }
+        }
+
         val cfg = parsePartyConfig(venue, nowMs)
         val isParty = cfg.optString("venueType") == "party"
         val votesPerGuest = cfg.optInt("votesPerGuest", 3)
@@ -781,6 +825,69 @@ class LocalVenueRepository(
             put("displayName", name)
             put("credits", initialCredits)
         }
+    }
+
+    fun enrichGuestFeed(
+        slug: String,
+        feed: JSONObject,
+        participant: Map<String, Any?>?,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        if (participant == null) {
+            feed.put("participant", JSONObject.NULL)
+            return
+        }
+        val participantId = participant.reqStr("id")
+        val voteRows = driver.query(
+            "SELECT queue_item_id FROM votes WHERE participant_id = ?",
+            listOf(participantId)
+        )
+        val votedIds = voteRows.mapNotNull { it.str("queue_item_id") }.toSet()
+        val venue = getVenueBySlug(slug)
+        val venueId = venue?.reqStr("id") ?: participant.reqStr("venue_id")
+        val nightId = driver.queryOne(
+            "SELECT id FROM night_sessions WHERE venue_id = ? AND status = 'open' ORDER BY opened_at DESC LIMIT 1",
+            listOf(venueId)
+        )?.str("id")
+        val proposalsUsed = if (nightId != null) {
+            driver.queryOne(
+                "SELECT COUNT(*) AS cnt FROM queue_items WHERE night_session_id = ? AND proposed_by_participant_id = ?",
+                listOf(nightId, participantId)
+            )?.intVal("cnt", 0) ?: 0
+        } else 0
+        val nextAllowedMs = driver.queryOne(
+            "SELECT value FROM local_app_kv WHERE key = ?",
+            listOf("turbo_$participantId")
+        )?.str("value")?.toLongOrNull() ?: 0L
+        val turboLeft = ((nextAllowedMs - nowMs) / 1000L).coerceAtLeast(0L).toInt()
+        val venueType = venue?.let { parsePartyConfig(it, nowMs).optString("venueType", "bar") } ?: "bar"
+
+        feed.optJSONObject("nowPlaying")?.let { np ->
+            val npId = np.optString("id", "")
+            np.put("myVote", votedIds.contains(npId))
+        }
+        feed.optJSONArray("queue")?.let { q ->
+            for (i in 0 until q.length()) {
+                val it = q.optJSONObject(i) ?: continue
+                it.put("myVote", votedIds.contains(it.optString("id", "")))
+            }
+        }
+        feed.optJSONArray("proposals")?.let { p ->
+            for (i in 0 until p.length()) {
+                val it = p.optJSONObject(i) ?: continue
+                it.put("myVote", votedIds.contains(it.optString("id", "")))
+            }
+        }
+
+        feed.put("participant", JSONObject().apply {
+            put("id", participantId)
+            put("displayName", participant.reqStr("display_name", "Invitado"))
+            put("credits", participant.intVal("credits", 0))
+            put("proposalsUsed", proposalsUsed)
+            put("maxProposals", if (venueType == "party") 99 else 5)
+            put("turboCooldownLeft", turboLeft)
+            put("myVotedItemIds", JSONArray(votedIds.toList()))
+        })
     }
 
     fun getParticipantByToken(slug: String, token: String?): Map<String, Any?>? {
@@ -860,8 +967,9 @@ class LocalVenueRepository(
                 )
             }
         }
+        val updatedVoteCount = driver.queryOne("SELECT vote_count FROM queue_items WHERE id = ?", listOf(itemId))?.intVal("vote_count", 0) ?: 0
         val remaining = if (unlimitedVotes) credits else (credits - 1).coerceAtLeast(0)
-        return JSONObject().put("ok", true).put("credits", remaining)
+        return JSONObject().put("ok", true).put("credits", remaining).put("voteCount", updatedVoteCount)
     }
 
     fun proposeGuestTrack(
@@ -870,6 +978,7 @@ class LocalVenueRepository(
         trackObj: JSONObject,
         dedication: String?,
         isKaraoke: Boolean,
+        guestNameOverride: String? = null,
         nowMs: Long = System.currentTimeMillis()
     ): JSONObject {
         val venue = getVenueBySlug(slug) ?: throw LocalVenueException(404, "VENUE_NOT_FOUND", "Local no encontrado.")
@@ -887,7 +996,11 @@ class LocalVenueRepository(
         val nowIso = Instant.ofEpochMilli(nowMs).toString()
         val trackId = upsertTrack(venueId, trackObj, nowIso)
         val itemId = MachineIdProvider.newUuid()
+        val effectiveName = guestNameOverride?.trim()?.take(32)?.takeIf { it.isNotEmpty() } ?: p.reqStr("display_name")
         driver.withTransaction {
+            if (!guestNameOverride.isNullOrBlank()) {
+                driver.exec("UPDATE participants SET display_name = ? WHERE id = ?", listOf(effectiveName, p.reqStr("id")))
+            }
             driver.exec(
                 """
                 INSERT INTO queue_items (
@@ -897,10 +1010,14 @@ class LocalVenueRepository(
                 """.trimIndent(),
                 listOf(
                     itemId, venueId, nightId, trackId,
-                    p.reqStr("id"), p.reqStr("display_name"),
+                    p.reqStr("id"), effectiveName,
                     dedication?.trim()?.takeIf { it.isNotEmpty() },
                     if (isKaraoke) 1 else 0, nowIso
                 )
+            )
+            driver.exec(
+                "INSERT OR IGNORE INTO votes (id, queue_item_id, participant_id, created_at) VALUES (?, ?, ?, ?)",
+                listOf(MachineIdProvider.newUuid(), itemId, p.reqStr("id"), nowIso)
             )
             if (!unlimitedVotes) {
                 driver.exec("UPDATE participants SET credits = credits - 1 WHERE id = ?", listOf(p.reqStr("id")))

@@ -17,13 +17,13 @@ export async function GET(req: NextRequest) {
   return NextResponse.json(
     {
       ok: true,
-      versionCode: 17,
-      versionName: "3.5.1",
+      versionCode: 18,
+      versionName: "3.5.2",
       apkUrl,
       releaseNotes:
-        "Android TV v3.5.1: ventanas de Ajustes/Actualizador ampliadas, servidor local con Modo Fiesta completo y controles completos de Cabina.",
+        "Android TV v3.5.2: cliente invitado web-paridad completo (Bar + Fiesta + Pre-Cola + Dedicatorias + Mi Mesa + WebSocket en vivo).",
       mandatory: false,
-      publishedAt: "2026-12-06T22:50:00.000Z",
+      publishedAt: "2026-12-06T23:20:00.000Z",
     },
     {
       headers: {

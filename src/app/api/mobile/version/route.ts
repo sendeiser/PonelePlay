@@ -17,13 +17,13 @@ export async function GET(req: NextRequest) {
   return NextResponse.json(
     {
       ok: true,
-      versionCode: 2,
-      versionName: "1.1.0",
+      versionCode: 3,
+      versionName: "1.2.0",
       apkUrl,
       releaseNotes:
-        "PonelePlay Servidor Android v1.1.0: Cabina local completa con Modo Fiesta (Duelos, Ruleta, Turbo, Dedicatorias), Karaoke y modales móviles amplios.",
+        "PonelePlay Servidor Android v1.2.0: cliente invitado completo (En Vivo, Pre-Cola, Buscar con chips, Canjear, Mi Mesa/Fiesta, Dedicatorias y Duelos en vivo).",
       mandatory: false,
-      publishedAt: "2026-12-06T22:50:00.000Z",
+      publishedAt: "2026-12-06T23:20:00.000Z",
     },
     {
       headers: {

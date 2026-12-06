@@ -3,213 +3,961 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
-<title>PonelePlay — Votá tu música</title>
+<title>PonelePlay — En Vivo</title>
 <style>
   :root {
-    --bg:#070a13; --card:#0f1526; --card2:#141c33; --border:#253052;
+    --bg:#070a13; --shell:#0b101d; --card:#0f1526; --card2:#141c33; --border:#253052;
     --text:#eef2ff; --muted:#94a3b8; --cyan:#22d3ee; --indigo:#6366f1;
-    --amber:#f59e0b; --rose:#f43f5e; --fuchsia:#d946ef;
+    --emerald:#10b981; --amber:#f59e0b; --rose:#f43f5e; --fuchsia:#d946ef; --teal:#14b8a6;
   }
   * { box-sizing:border-box; margin:0; padding:0; }
-  html, body { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); font-size:15px; }
-  body { padding-bottom:32px; }
-  .wrap { max-width:620px; margin:0 auto; padding:12px; display:flex; flex-direction:column; gap:12px; }
+  html, body {
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    background:var(--bg); color:var(--text); min-height:100vh;
+    font-size:15px; line-height:1.4; -webkit-text-size-adjust:100%;
+  }
+  .shell {
+    max-width:480px; margin:0 auto; min-height:100vh;
+    border-left:1px solid var(--border); border-right:1px solid var(--border);
+    display:flex; flex-direction:column; padding-bottom:84px;
+  }
+  .topbar {
+    position:sticky; top:0; z-index:40; background:rgba(11,16,29,.95);
+    backdrop-filter:blur(10px); border-bottom:1px solid var(--border);
+    padding:10px 14px; display:flex; align-items:center; justify-content:space-between; gap:8px;
+  }
+  .main { flex:1; padding:12px; display:flex; flex-direction:column; gap:12px; }
   .card { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:14px; }
+  .subcard { background:var(--card2); border:1px solid var(--border); border-radius:13px; padding:11px; }
   .row { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
   .grid2 { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
-  .input { width:100%; min-height:44px; background:#080c17; border:1px solid var(--border); border-radius:12px; color:var(--text); padding:10px 12px; font-size:15px; outline:none; }
-  .btn { min-height:44px; border:1px solid var(--border); background:var(--card2); color:var(--text); border-radius:12px; padding:10px 14px; font-size:14px; font-weight:700; cursor:pointer; }
+  .btn {
+    min-height:44px; border:1px solid var(--border); background:var(--card2); color:var(--text);
+    border-radius:12px; padding:10px 13px; font-size:13.5px; font-weight:700; cursor:pointer;
+    display:inline-flex; align-items:center; justify-content:center; gap:6px;
+  }
+  .btn:active { transform:scale(0.97); }
+  .btn:disabled { opacity:.55; cursor:default; transform:none; }
+  .btn-sm { min-height:38px; padding:7px 11px; font-size:12.5px; border-radius:10px; }
   .btn-primary { background:linear-gradient(135deg,var(--indigo),var(--cyan)); color:#060913; border:none; }
   .btn-turbo { background:linear-gradient(135deg,var(--amber),#ea580c); color:#060913; border:none; }
   .btn-party { background:linear-gradient(135deg,var(--fuchsia),var(--indigo)); color:#fff; border:none; }
+  .btn-teal { background:linear-gradient(135deg,var(--teal),var(--cyan)); color:#060913; border:none; }
+  .btn-ok { background:rgba(16,185,129,.18); border-color:rgba(16,185,129,.5); color:#6ee7b7; }
   .btn-danger { background:rgba(244,63,94,.16); border-color:rgba(244,63,94,.45); color:#fda4af; }
-  .item { background:var(--card2); border:1px solid var(--border); border-radius:14px; padding:12px; display:flex; align-items:center; justify-content:space-between; gap:10px; }
-  .muted { color:var(--muted); font-size:13px; }
+  .input, textarea {
+    width:100%; min-height:44px; background:#080c17; border:1px solid var(--border);
+    border-radius:12px; color:var(--text); padding:10px 12px; font-size:15px; outline:none;
+  }
+  textarea { min-height:82px; resize:none; }
+  .input:focus, textarea:focus { border-color:var(--cyan); }
+  .pill {
+    display:inline-flex; align-items:center; gap:4px; padding:4px 9px; border-radius:999px;
+    font-size:11px; font-weight:800; border:1px solid var(--border); background:var(--card2); color:var(--text);
+  }
+  .pill-party { background:rgba(245,158,11,.15); border-color:rgba(245,158,11,.45); color:#fcd34d; }
+  .pill-live { background:rgba(34,211,238,.14); border-color:rgba(34,211,238,.4); color:var(--cyan); }
+  .pill-onair { background:rgba(244,63,94,.18); border-color:rgba(244,63,94,.45); color:#fda4af; }
+  .pill-ok { background:rgba(16,185,129,.16); border-color:rgba(16,185,129,.45); color:#6ee7b7; }
+  .muted { color:var(--muted); font-size:12.5px; }
+  .title { font-size:15px; font-weight:800; }
+  .cta {
+    width:100%; background:var(--card2); border:1px solid var(--border); border-radius:14px;
+    padding:12px; display:flex; align-items:center; justify-content:space-between; gap:10px;
+    text-align:left; color:var(--text); cursor:pointer;
+  }
+  .cta:active { transform:scale(0.98); }
+  .cta-ico {
+    width:42px; height:42px; border-radius:12px; display:flex; align-items:center;
+    justify-content:center; font-size:20px; flex-shrink:0;
+  }
+  .track-row {
+    background:var(--card2); border:1px solid var(--border); border-radius:14px;
+    padding:10px 12px; display:flex; align-items:center; gap:10px;
+  }
+  .thumb {
+    width:48px; height:48px; border-radius:10px; object-fit:cover; background:#090d16;
+    border:1px solid var(--border); flex-shrink:0; display:flex; align-items:center; justify-content:center; font-size:20px;
+  }
+  .prog-track { width:100%; height:7px; background:#080c17; border-radius:999px; overflow:hidden; border:1px solid var(--border); }
+  .prog-fill { height:100%; background:linear-gradient(90deg,var(--indigo),var(--cyan)); border-radius:999px; transition:width .4s ease; }
+  .chips { display:flex; gap:6px; overflow-x:auto; padding-bottom:4px; scrollbar-width:none; }
+  .chip {
+    white-space:nowrap; min-height:36px; padding:6px 12px; border-radius:999px;
+    border:1px solid var(--border); background:var(--card2); color:var(--muted);
+    font-size:12.5px; font-weight:700; cursor:pointer; flex-shrink:0;
+  }
+  .chip.active { background:rgba(34,211,238,.16); border-color:var(--cyan); color:var(--cyan); }
+  .bottom-nav {
+    position:fixed; left:50%; transform:translateX(-50%); bottom:0; width:100%; max-width:480px; z-index:40;
+    background:rgba(11,16,29,.96); backdrop-filter:blur(12px); border-top:1px solid var(--border);
+    display:grid; grid-template-columns:repeat(4,1fr); padding:6px 6px 10px;
+  }
+  .bottom-nav.party3 { grid-template-columns:repeat(3,1fr); }
+  .nav-btn {
+    background:none; border:none; color:var(--muted); display:flex; flex-direction:column;
+    align-items:center; justify-content:center; gap:2px; min-height:52px; cursor:pointer; font-size:11px; font-weight:700;
+  }
+  .nav-btn.active { color:var(--cyan); }
+  .nav-ico {
+    width:36px; height:30px; border-radius:10px; display:flex; align-items:center; justify-content:center; font-size:18px;
+  }
+  .nav-btn.active .nav-ico { background:rgba(34,211,238,.16); }
+  .toast {
+    position:fixed; top:66px; left:50%; transform:translateX(-50%); z-index:80;
+    background:#10182b; border:1px solid var(--cyan); color:#fff; padding:10px 16px;
+    border-radius:14px; font-size:13px; font-weight:700; max-width:92vw; display:none;
+    box-shadow:0 10px 30px rgba(0,0,0,.6);
+  }
+  .modal-bg {
+    position:fixed; inset:0; background:rgba(0,0,0,.82); z-index:70; display:none;
+    align-items:flex-end; justify-content:center;
+  }
+  .modal {
+    background:var(--card); border-top:1px solid var(--border); border-radius:22px 22px 0 0;
+    width:100%; max-width:520px; max-height:92vh; overflow-y:auto; padding:18px 16px 28px;
+    display:flex; flex-direction:column; gap:12px;
+  }
+  .preview-neon { background:linear-gradient(90deg,#c026d3,#7e22ce,#4f46e5); border:2px solid rgba(244,114,182,.75); }
+  .preview-gold { background:linear-gradient(90deg,#d97706,#ca8a04,#b45309); border:2px solid rgba(253,224,71,.8); }
+  .preview-cyber { background:linear-gradient(90deg,#0891b2,#2563eb,#4338ca); border:2px solid rgba(103,232,249,.8); }
+  .preview-minimal { background:#090d16; border:2px solid #475569; }
+  .preview-love { background:linear-gradient(90deg,#e11d48,#dc2626,#db2777); border:2px solid rgba(253,164,175,.8); }
   .hidden { display:none !important; }
-  .toast { position:fixed; bottom:16px; left:50%; transform:translateX(-50%); background:#11182c; border:1px solid var(--cyan); color:#fff; padding:10px 18px; border-radius:999px; font-size:14px; font-weight:700; display:none; z-index:99; }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <div class="card row">
-    <div>
-      <div style="font-size:19px;font-weight:900;">Ponele<span style="color:var(--cyan)">Play</span></div>
-      <div id="vName" class="muted">Conectando al local...</div>
+<div class="shell">
+  <!-- TOP APP BAR -->
+  <header class="topbar">
+    <div style="min-width:0;flex:1;">
+      <div style="display:flex;align-items:center;gap:6px;">
+        <span style="font-size:18px;font-weight:900;">Ponele<span style="color:var(--cyan);">Play</span></span>
+        <span id="modeBadge" class="pill pill-live">Live</span>
+      </div>
+      <div id="venueSub" class="muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Conectando...</div>
     </div>
-    <div id="credBadge" class="btn hidden" style="min-height:36px;padding:6px 12px;font-size:13px;">0 créditos</div>
+    <button id="topStatusPill" class="pill pill-live" onclick="onTopPillTap()" style="cursor:pointer;min-height:36px;">0 votos</button>
+  </header>
+
+  <div id="toast" class="toast"></div>
+
+  <!-- CLOSED NIGHT STATE -->
+  <div id="closedScreen" class="main hidden" style="justify-content:center;align-items:center;text-align:center;min-height:70vh;">
+    <div class="card" style="width:100%;display:flex;flex-direction:column;gap:12px;padding:24px;">
+      <div style="font-size:38px;">🌙</div>
+      <div id="closedVenueName" style="font-size:20px;font-weight:900;">PonelePlay</div>
+      <p class="muted">La cabina todavía no abrió la noche de hoy. Apenas empiece la música, esta pantalla se activa sola.</p>
+      <button class="btn btn-primary" onclick="refreshFeed()">Actualizar</button>
+    </div>
   </div>
 
-  <div id="joinCard" class="card" style="display:flex;flex-direction:column;gap:12px;">
-    <div style="font-size:17px;font-weight:800;">Sumate a la pista</div>
-    <p class="muted">Escribí tu nombre para votar y pedir canciones en la TV.</p>
-    <input id="gName" class="input" placeholder="Tu nombre o apodo" maxlength="28" />
-    <button class="btn btn-primary" onclick="join()">Entrar</button>
-  </div>
+  <!-- ACTIVE SHELL -->
+  <main id="activeShell" class="main hidden">
+    <!-- TAB 1: EN VIVO -->
+    <section id="view-vivo" style="display:flex;flex-direction:column;gap:12px;">
+      <!-- Party Nickname Banner -->
+      <div id="partyNameBar" class="card hidden" style="border-color:rgba(217,70,239,.45);padding:12px;display:flex;flex-direction:column;gap:8px;">
+        <div style="font-size:11px;font-weight:800;color:#f5d0fe;text-transform:uppercase;letter-spacing:.05em;">🎉 Modo Fiesta Desbloqueado · Sin Códigos</div>
+        <input id="partyNickInput" class="input" maxlength="28" placeholder="Tu nombre o apodo para la TV..." oninput="onNicknameInput(this.value)" />
+      </div>
 
-  <div id="mainCard" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
-    <div class="card" style="display:flex;flex-direction:column;gap:8px;">
-      <div class="row">
-        <div>
-          <div class="muted">SONANDO EN TV</div>
-          <div id="npTitle" style="font-size:16px;font-weight:800;margin-top:2px;">-</div>
-          <div id="npArtist" class="muted">-</div>
+      <!-- NOW PLAYING HERO -->
+      <div class="card" style="display:flex;flex-direction:column;gap:12px;">
+        <div class="row">
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span id="npStatusPill" class="pill pill-onair">● ON AIR</span>
+            <span id="npStatusLabel" class="muted" style="font-size:11px;font-weight:700;text-transform:uppercase;">Sonando Ahora</span>
+          </div>
+          <span id="npVotePill" class="pill">🔥 Selección Bar</span>
         </div>
-        <button id="skipVoteBtn" class="btn btn-danger hidden" onclick="voteSkip()">⏭ Saltar (0/3)</button>
+
+        <div style="display:flex;align-items:center;gap:12px;">
+          <div id="npThumbWrap" class="thumb" style="width:62px;height:62px;font-size:26px;">🎵</div>
+          <div style="min-width:0;flex:1;">
+            <div id="npTitle" style="font-size:17px;font-weight:900;line-height:1.25;">Playlist del local en curso</div>
+            <div id="npArtist" class="muted" style="margin-top:2px;">Votá o proponé un tema</div>
+            <div id="npTags" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:5px;"></div>
+          </div>
+        </div>
+
+        <div id="npProgressBox" class="hidden" style="display:flex;flex-direction:column;gap:5px;">
+          <div class="prog-track"><div id="npProgBar" class="prog-fill" style="width:8%;"></div></div>
+          <div class="row" style="font-size:11px;color:var(--muted);font-family:monospace;">
+            <span id="npElapsedLbl">0:00</span>
+            <span id="npPausedBadge" class="hidden" style="color:var(--amber);font-weight:700;">PAUSADO EN TV</span>
+            <span id="npDurationLbl">0:00</span>
+          </div>
+        </div>
+
+        <button id="skipVoteBtn" class="btn btn-danger hidden" onclick="voteSkip()" style="width:100%;">⏭ Votar para cambiar canción (0/3)</button>
       </div>
-    </div>
 
-    <div id="duelCard" class="card hidden" style="display:flex;flex-direction:column;gap:10px;border-color:rgba(217,70,239,.6);">
-      <div style="font-size:15px;font-weight:900;color:#f5d0fe;">⚔️ DUELO 1v1 EN VIVO</div>
-      <div class="grid2">
-        <button id="duelBtnA" class="btn btn-primary" onclick="voteDuel('A')">A</button>
-        <button id="duelBtnB" class="btn btn-party" onclick="voteDuel('B')">B</button>
+      <!-- ACTIVE ROULETTE BANNER -->
+      <div id="roulBanner" class="card hidden" style="border-color:rgba(34,211,238,.6);background:rgba(34,211,238,.09);">
+        <div style="font-size:12px;font-weight:900;color:var(--cyan);">🎡 RULETA FIESTERA EN VIVO — GANADORA</div>
+        <div id="roulWinnerTxt" style="font-size:16px;font-weight:800;margin-top:3px;">-</div>
       </div>
-    </div>
 
-    <div id="roulCard" class="card hidden" style="border-color:rgba(34,211,238,.6);">
-      <div style="font-size:14px;font-weight:900;color:var(--cyan);">🎡 RULETA FIESTERA GANADORA</div>
-      <div id="roulTitle" style="font-size:16px;font-weight:800;margin-top:4px;">-</div>
-    </div>
+      <!-- CTA 1: PROPONER -->
+      <button class="cta" onclick="setTab('proponer')">
+        <div style="display:flex;align-items:center;gap:11px;min-width:0;flex:1;">
+          <div class="cta-ico" style="background:linear-gradient(135deg,var(--indigo),var(--cyan));color:#060913;">🎶</div>
+          <div style="min-width:0;">
+            <div id="ctaProposeTitle" style="font-size:14.5px;font-weight:800;">¿Querés proponer una canción?</div>
+            <div id="ctaProposeSub" class="muted">Buscá en YouTube y sumala a la noche</div>
+          </div>
+        </div>
+        <span style="color:var(--cyan);font-weight:900;font-size:18px;">→</span>
+      </button>
 
-    <div class="card" style="display:flex;flex-direction:column;gap:10px;">
-      <div style="font-size:15px;font-weight:800;">Pedir una canción</div>
-      <div class="row">
-        <input id="qInput" class="input" style="flex:1" placeholder="Buscar canción..." onkeydown="if(event.key==='Enter')search()" />
-        <button class="btn btn-primary" onclick="search()">Buscar</button>
+      <!-- CTA 2: DEDICATORIA EN PANTALLA -->
+      <button id="ctaDedicationBtn" class="cta" onclick="openDedModal()">
+        <div style="display:flex;align-items:center;gap:11px;min-width:0;flex:1;">
+          <div class="cta-ico" style="background:linear-gradient(135deg,var(--teal),var(--cyan));color:#060913;">💌</div>
+          <div style="min-width:0;">
+            <div style="font-size:14.5px;font-weight:800;">Enviar Dedicatoria a la Pantalla ✨</div>
+            <div class="muted">Tu mensaje cruzará la TV del salón en vivo</div>
+          </div>
+        </div>
+        <span style="color:var(--teal);font-weight:900;font-size:18px;">→</span>
+      </button>
+
+      <!-- SECTION 1: COLA ACTIVA (EN SALON) -->
+      <div style="display:flex;flex-direction:column;gap:8px;margin-top:4px;">
+        <div class="row">
+          <div>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <strong style="font-size:15px;">Cola de Reproducción</strong>
+              <span class="pill pill-ok" style="font-size:10px;">EN SALÓN</span>
+            </div>
+            <div class="muted">Listas para sonar · Votá para que suban</div>
+          </div>
+          <span id="queueCountBadge" class="pill pill-live">0 en cola</span>
+        </div>
+        <div id="queueList" style="display:flex;flex-direction:column;gap:8px;"></div>
       </div>
-      <input id="dedInput" class="input" placeholder="Dedicatoria opcional para mostrar en TV" maxlength="90" />
-      <label class="muted" style="display:flex;align-items:center;gap:8px;"><input id="kCheck" type="checkbox" style="width:18px;height:18px;" /> Pedir en modo Karaoke</label>
-      <div id="sResults" style="display:flex;flex-direction:column;gap:8px;"></div>
-    </div>
 
-    <div class="card" style="display:flex;flex-direction:column;gap:8px;">
-      <div style="font-size:15px;font-weight:800;">Cola de canciones (votá para subir)</div>
-      <div id="qList" style="display:flex;flex-direction:column;gap:8px;"></div>
-    </div>
-
-    <div id="liveDedBox" class="card hidden" style="display:flex;flex-direction:column;gap:8px;">
-      <div style="font-size:15px;font-weight:800;">💌 Enviar saludo / dedicatoria en vivo a la TV</div>
-      <div class="row">
-        <input id="liveDedMsg" class="input" style="flex:1" maxlength="90" placeholder="¡Feliz cumple! / Saludooos..." />
-        <button class="btn btn-party" onclick="sendGuestDedication()">Enviar</button>
+      <!-- SECTION 2: PRE-COLA (PROPUESTAS EN VOTACION) -->
+      <div id="preQueueSection" class="hidden" style="display:flex;flex-direction:column;gap:8px;margin-top:6px;">
+        <div class="row">
+          <div>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <strong style="font-size:15px;">Propuestas en Votación</strong>
+              <span class="pill pill-party" style="font-size:10px;">PRE-COLA</span>
+            </div>
+            <div id="preQueueSub" class="muted">Con 5 votos pasan a la cola activa</div>
+          </div>
+          <span id="propCountBadge" class="pill pill-party">0 candidatas</span>
+        </div>
+        <div id="proposalsList" style="display:flex;flex-direction:column;gap:8px;"></div>
       </div>
-    </div>
+    </section>
 
-    <div id="redeemBox" class="card" style="display:flex;flex-direction:column;gap:8px;">
-      <div style="font-size:15px;font-weight:800;">Canjear código de créditos</div>
-      <div class="row">
-        <input id="codeInput" class="input" style="flex:1;text-transform:uppercase" placeholder="Código de 6 dígitos" />
-        <button class="btn btn-primary" onclick="redeem()">Canjear</button>
+    <!-- TAB 2: PROPONER / PEDIR TEMA -->
+    <section id="view-proponer" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
+      <div class="card" style="display:flex;flex-direction:column;gap:10px;">
+        <div class="row">
+          <div style="font-size:17px;font-weight:900;" id="propHeading">Proponer una Canción</div>
+          <span id="barCooldownPill" class="pill pill-party hidden">⏳ 2:00</span>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <input id="searchInput" class="input" style="flex:1;" placeholder="Artista, tema o link de YouTube..." oninput="onSearchTyped(this.value)" onkeydown="if(event.key==='Enter')runSearch()" />
+          <button class="btn btn-sm" onclick="pasteQuery()" title="Pegar">📋</button>
+          <button class="btn btn-sm btn-primary" onclick="runSearch()">Buscar</button>
+        </div>
+        <div class="chips" id="genreChips">
+          <button class="chip active" onclick="pickChip('Top Búsquedas',this)">Top Búsquedas</button>
+          <button class="chip" onclick="pickChip('Karaoke',this)">🎤 Karaoke</button>
+          <button class="chip" onclick="pickChip('Rock Nacional',this)">Rock Nacional</button>
+          <button class="chip" onclick="pickChip('Cachengue',this)">Cachengue</button>
+          <button class="chip" onclick="pickChip('Indie Pop',this)">Indie / Pop</button>
+          <button class="chip" onclick="pickChip('Trap Urbano',this)">Trap / Urbano</button>
+        </div>
       </div>
+
+      <!-- Opciones del pedido -->
+      <div class="card" style="display:flex;flex-direction:column;gap:10px;">
+        <input id="propGuestName" class="input" maxlength="30" placeholder="Tu nombre (opcional, sale en TV)" oninput="onNicknameInput(this.value)" />
+        <div id="propDedBox" style="display:flex;flex-direction:column;gap:4px;">
+          <input id="propDedication" class="input" maxlength="90" placeholder="Dedicatoria opcional para mostrar en TV..." />
+        </div>
+        <label id="propKaraokeWrap" style="display:flex;align-items:center;gap:8px;font-size:14px;font-weight:700;cursor:pointer;">
+          <input id="propKaraoke" type="checkbox" style="width:20px;height:20px;" />
+          🎤 Pedir en modo Karaoke (con letra en pantalla)
+        </label>
+      </div>
+
+      <div id="searchResults" style="display:flex;flex-direction:column;gap:8px;"></div>
+    </section>
+
+    <!-- TAB 3: CANJEAR CODIGO (MODO BAR) -->
+    <section id="view-canjear" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
+      <div class="card" style="display:flex;flex-direction:column;gap:10px;">
+        <div class="muted">TU SALDO ACTUAL</div>
+        <div style="display:flex;align-items:baseline;gap:8px;">
+          <span id="redeemBigCreds" style="font-size:38px;font-weight:900;color:var(--cyan);font-family:monospace;">0</span>
+          <span style="font-weight:700;">créditos disponibles</span>
+        </div>
+        <div class="muted">Canjeá el código que te dieron en la barra o caja para sumar votos y proponer canciones.</div>
+      </div>
+      <div class="card" style="display:flex;flex-direction:column;gap:10px;">
+        <div style="font-size:16px;font-weight:800;">Ingresar Código de Créditos</div>
+        <input id="codeInput" class="input" style="text-transform:uppercase;font-family:monospace;font-size:18px;letter-spacing:2px;text-align:center;" maxlength="12" placeholder="EJ: AB12CD" />
+        <button class="btn btn-primary" onclick="redeemCode()">⚡ Canjear Código</button>
+      </div>
+    </section>
+
+    <!-- TAB 4: MI MESA / MI FIESTA -->
+    <section id="view-actividad" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
+      <div class="card" style="display:flex;flex-direction:column;gap:12px;">
+        <div class="row">
+          <div>
+            <div class="muted" id="actHeroLbl">CRÉDITOS DE JUKEBOX</div>
+            <div style="display:flex;align-items:baseline;gap:8px;margin-top:2px;">
+              <span id="actCredsVal" style="font-size:36px;font-weight:900;color:var(--cyan);font-family:monospace;">0</span>
+              <span id="actCredsSub" style="font-size:13px;font-weight:700;">Disponibles</span>
+            </div>
+          </div>
+          <button id="actCtaBtn" class="btn btn-sm btn-primary" onclick="onActCta()">⚡ Cargar Más</button>
+        </div>
+
+        <div class="grid2">
+          <div class="subcard">
+            <div class="muted" style="font-size:11px;">MIS VOTOS</div>
+            <div id="actVotedStat" style="font-size:18px;font-weight:900;margin-top:4px;">0 temas</div>
+          </div>
+          <div class="subcard">
+            <div class="muted" style="font-size:11px;">MIS PEDIDOS</div>
+            <div id="actPropStat" style="font-size:18px;font-weight:900;margin-top:4px;">0 / 5</div>
+          </div>
+        </div>
+
+        <div>
+          <div class="row" style="font-size:12px;margin-bottom:5px;">
+            <span class="muted">Cupo de propuestas esta noche</span>
+            <span id="actQuotaTxt" style="font-family:monospace;color:var(--teal);font-weight:800;">0 de 5</span>
+          </div>
+          <div class="prog-track"><div id="actQuotaBar" class="prog-fill" style="width:6%;background:var(--teal);"></div></div>
+        </div>
+      </div>
+
+      <div class="card" style="display:flex;flex-direction:column;gap:10px;">
+        <div class="row">
+          <strong style="font-size:15px;">Canciones que votaste esta noche</strong>
+          <span id="actTotalVotedPill" class="pill">0</span>
+        </div>
+        <div id="votedHistoryList" style="display:flex;flex-direction:column;gap:8px;"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- FIXED BOTTOM NAV -->
+  <nav id="bottomNav" class="bottom-nav">
+    <button class="nav-btn active" id="nav-vivo" onclick="setTab('vivo')">
+      <span class="nav-ico">🎵</span><span>En Vivo</span>
+    </button>
+    <button class="nav-btn" id="nav-proponer" onclick="setTab('proponer')">
+      <span class="nav-ico">🔍</span><span id="navProposeLbl">Proponer</span>
+    </button>
+    <button class="nav-btn" id="nav-canjear" onclick="setTab('canjear')">
+      <span class="nav-ico">🎟️</span><span>Canjear</span>
+    </button>
+    <button class="nav-btn" id="nav-actividad" onclick="setTab('actividad')">
+      <span class="nav-ico" id="navActIco">👤</span><span id="navActLbl">Mi Mesa</span>
+    </button>
+  </nav>
+</div>
+
+<!-- DUEL MODAL -->
+<div id="duelModal" class="modal-bg" onclick="closeDuelModal()">
+  <div class="modal" style="border-top:2px solid var(--amber);" onclick="event.stopPropagation()">
+    <div class="row">
+      <span class="pill pill-party">⚔️ DUELO 1 vs 1 EN VIVO</span>
+      <button class="btn btn-sm" onclick="closeDuelModal()">Cerrar ✕</button>
     </div>
+    <p class="muted">¡Elegí cuál de estos dos temas tiene que sonar ahora en la TV!</p>
+    <button id="duelChoiceA" class="btn btn-primary" style="justify-content:space-between;min-height:60px;" onclick="voteDuel('A')">A</button>
+    <button id="duelChoiceB" class="btn btn-party" style="justify-content:space-between;min-height:60px;" onclick="voteDuel('B')">B</button>
   </div>
 </div>
-<div id="toast" class="toast"></div>
+
+<!-- DEDICATION MODAL -->
+<div id="dedModal" class="modal-bg" onclick="closeDedModal()">
+  <div class="modal" onclick="event.stopPropagation()">
+    <div class="row">
+      <div>
+        <div style="font-size:17px;font-weight:900;">💌 Enviar Dedicatoria a la TV</div>
+        <div class="muted">Se mostrará cruzando la pantalla en vivo</div>
+      </div>
+      <button class="btn btn-sm" onclick="closeDedModal()">✕</button>
+    </div>
+    <div id="dedNpBanner" class="subcard hidden" style="font-size:12.5px;"></div>
+    <input id="dedNick" class="input" maxlength="32" placeholder="Tu nombre o mesa (opcional)" oninput="onNicknameInput(this.value);updateDedPreview()" />
+    <div>
+      <div class="row" style="margin-bottom:4px;"><span class="muted">Tu mensaje</span><span id="dedLenLbl" class="muted" style="font-family:monospace;">0/90</span></div>
+      <textarea id="dedMsg" maxlength="90" placeholder="¡Feliz cumple Sofi! Que suene un temazo 🎉" oninput="updateDedPreview()"></textarea>
+    </div>
+    <div class="row" style="justify-content:flex-start;">
+      <button class="chip" onclick="addDedEmoji('🎉')">🎉</button>
+      <button class="chip" onclick="addDedEmoji('🎂')">🎂</button>
+      <button class="chip" onclick="addDedEmoji('❤️')">❤️</button>
+      <button class="chip" onclick="addDedEmoji('🔥')">🔥</button>
+      <button class="chip" onclick="addDedEmoji('🥂')">🥂</button>
+      <button class="chip" onclick="addDedEmoji('🎵')">🎵</button>
+      <button class="chip" onclick="addDedEmoji('✨')">✨</button>
+      <button class="chip" onclick="addDedEmoji('🥳')">🥳</button>
+    </div>
+    <div class="row" id="dedStyleChips" style="justify-content:flex-start;">
+      <button class="chip active" onclick="pickDedStyle('neon',this)">🔮 Neón</button>
+      <button class="chip" onclick="pickDedStyle('gold',this)">👑 Dorado</button>
+      <button class="chip" onclick="pickDedStyle('cyber',this)">⚡ Cyber</button>
+      <button class="chip" onclick="pickDedStyle('minimal',this)">💎 Glass</button>
+      <button class="chip" onclick="pickDedStyle('love',this)">💖 Amor</button>
+    </div>
+    <div id="dedPreviewBox" class="preview-neon" style="border-radius:14px;padding:12px;color:#fff;font-size:13px;font-weight:800;">
+      💌 <span id="dedPreviewAuthor">Anónimo</span>: <span id="dedPreviewTxt">¡Tu mensaje aparecerá acá!</span>
+    </div>
+    <button class="btn btn-party" onclick="submitDedication()">🚀 Enviar a la Pantalla</button>
+  </div>
+</div>
+
 <script>
 const slug = location.pathname.split("/").filter(Boolean).pop() || "";
-const tokKey = "pp_guest_" + slug;
-let token = localStorage.getItem(tokKey) || "";
-let pCfg = {venueType:"bar",partyMode:"democratic",votesPerGuest:3};
-function toast(m){const e=document.getElementById("toast");e.textContent=m;e.style.display="block";clearTimeout(window._tG);window._tG=setTimeout(()=>e.style.display="none",2600);}
+const TOK_KEY = "pp_guest_" + slug;
+const NAME_KEY = "pp_guest_name_" + slug;
+const COOL_KEY = "pp_last_propose_" + slug;
+
+let token = localStorage.getItem(TOK_KEY) || "";
+let guestName = localStorage.getItem(NAME_KEY) || "";
+let activeTab = "vivo";
+let feedData = null;
+let pCfg = {venueType:"bar",partyMode:"democratic",votesPerGuest:3,minVotesToQueue:5,allowDedications:true,allowGuestKaraoke:true,skipVoteEnabled:true,skipVotesThreshold:3};
+let effectiveThreshold = 5;
+let dedStyle = "neon";
+let lastSeenDuelId = "";
+let votedDuelId = "";
+let skippedTrackId = "";
+let turboCooldown = 0;
+let proposeCooldown = 0;
+let npElapsed = 0, npDuration = 210, npPaused = false, npTrackKey = "";
+let searchTimer = null, nickTimer = null, ws = null;
+let chipFilter = "";
+
+function toast(msg){
+  const el = document.getElementById("toast");
+  el.textContent = msg; el.style.display = "block";
+  clearTimeout(window._tG); window._tG = setTimeout(()=>el.style.display="none", 3200);
+}
 function esc(s){return String(s||"").replace(/[&<>"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));}
-async function api(u,o={}){const r=await fetch(u,{headers:{"Content-Type":"application/json"},...o});const j=await r.json();if(!r.ok||j.ok===false)throw new Error(j.error||"Error");return j;}
+function fmtSec(s){
+  if(!s || s<=0) return "--:--";
+  const m=Math.floor(s/60), r=Math.floor(s%60);
+  return m+":"+(r<10?"0":"")+r;
+}
+async function api(u, o={}){
+  const r = await fetch(u, {headers:{"Content-Type":"application/json"}, ...o});
+  const j = await r.json();
+  if(!r.ok || j.ok===false) throw new Error(j.error || "Error "+r.status);
+  return j;
+}
 
-async function load(){
+async function ensureJoined(){
+  if(token) return true;
   try{
-    const d = await api("/api/guest/"+encodeURIComponent(slug)+(token?("?token="+encodeURIComponent(token)):""));
-    pCfg = d.partyConfig || pCfg;
-    const isParty = pCfg.venueType === "party";
-    const isUnlimited = isParty && (pCfg.votesPerGuest||0) === 0;
-    const isTurbo = isParty && pCfg.partyMode === "hybrid_turbo";
+    const r = await api("/api/guest/"+encodeURIComponent(slug)+"/join", {
+      method:"POST", body:JSON.stringify({displayName:guestName})
+    });
+    token = r.token; localStorage.setItem(TOK_KEY, token);
+    return true;
+  }catch(_){ return false; }
+}
 
-    vName.textContent = (d.venue?.name || slug) + (isParty ? " · 🎉 Modo Fiesta" : "");
-    if(d.participant){
-      joinCard.classList.add("hidden"); mainCard.classList.remove("hidden"); credBadge.classList.remove("hidden");
-      credBadge.textContent = isUnlimited ? "🎉 Votos Libres" : (d.participant.credits + " votos");
+function onNicknameInput(val){
+  guestName = val.slice(0,32);
+  localStorage.setItem(NAME_KEY, guestName);
+  [partyNickInput, propGuestName, dedNick].forEach(el=>{ if(el && el.value!==guestName) el.value=guestName; });
+  clearTimeout(nickTimer);
+  if(token){
+    nickTimer = setTimeout(()=>{
+      api("/api/guest/"+encodeURIComponent(slug)+"/join", {
+        method:"POST", body:JSON.stringify({token, displayName:guestName})
+      }).catch(()=>{});
+    }, 600);
+  }
+}
+
+function syncBarCooldown(){
+  if(pCfg.venueType === "party"){ proposeCooldown = 0; barCooldownPill.classList.add("hidden"); return; }
+  const saved = Number(localStorage.getItem(COOL_KEY) || "0");
+  if(saved > 0){
+    proposeCooldown = Math.max(0, Math.ceil(120 - (Date.now()-saved)/1000));
+  } else proposeCooldown = 0;
+  barCooldownPill.classList.toggle("hidden", proposeCooldown <= 0);
+  if(proposeCooldown > 0) barCooldownPill.textContent = "⏳ " + fmtSec(proposeCooldown);
+}
+
+async function refreshFeed(){
+  try{
+    if(!token) await ensureJoined();
+    let d = await api("/api/guest/"+encodeURIComponent(slug)+(token?("?token="+encodeURIComponent(token)):""));
+    if(!d.participant){
+      token = ""; localStorage.removeItem(TOK_KEY);
+      if(await ensureJoined()){
+        d = await api("/api/guest/"+encodeURIComponent(slug)+"?token="+encodeURIComponent(token));
+      }
+    }
+    applyFeed(d);
+  }catch(e){
+    venueSub.textContent = e.message || "Sin conexión";
+  }
+}
+
+function applyFeed(d){
+  feedData = d;
+  pCfg = d.partyConfig || pCfg;
+  const isParty = pCfg.venueType === "party";
+  effectiveThreshold = d.effectiveThreshold || (isParty ? (pCfg.minVotesToQueue||1) : 5);
+  const me = d.participant;
+  if(me?.displayName && !guestName){
+    guestName = me.displayName;
+    [partyNickInput, propGuestName, dedNick].forEach(el=>{ if(el && el.value!==guestName) el.value=guestName; });
+  }
+  if(me && typeof me.turboCooldownLeft === "number") turboCooldown = me.turboCooldownLeft;
+
+  venueSub.textContent = d.venue?.name || slug;
+  closedVenueName.textContent = d.venue?.name || slug;
+  modeBadge.textContent = isParty ? "🎉 Fiesta" : "Live";
+  modeBadge.className = "pill " + (isParty ? "pill-party" : "pill-live");
+
+  const isOpen = d.isOpen !== false;
+  closedScreen.classList.toggle("hidden", isOpen);
+  activeShell.classList.toggle("hidden", !isOpen);
+  if(!isOpen) return;
+
+  // Navigation Bar adjustments
+  bottomNav.classList.toggle("party3", isParty);
+  document.getElementById("nav-canjear").classList.toggle("hidden", isParty);
+  navProposeLbl.textContent = isParty ? "Pedir Tema" : "Proponer";
+  navActLbl.textContent = isParty ? "Mi Fiesta" : "Mi Mesa";
+  navActIco.textContent = isParty ? "🎉" : "👤";
+  if(activeTab === "canjear" && isParty) setTab("vivo");
+
+  // Top Status Pill
+  const creds = me?.credits ?? 0;
+  const unlimited = isParty && (pCfg.votesPerGuest||0) === 0;
+  if(isParty){
+    if(pCfg.partyMode === "democratic" && pCfg.votesPerGuest > 0){
+      topStatusPill.textContent = `🗳️ ${creds} votos`;
+    } else if(pCfg.partyMode === "hybrid_turbo"){
+      topStatusPill.textContent = turboCooldown > 0 ? `🔥 ${turboCooldown}s` : "🔥 Turbo";
     } else {
-      token=""; localStorage.removeItem(tokKey);
-      joinCard.classList.remove("hidden"); mainCard.classList.add("hidden"); credBadge.classList.add("hidden");
+      topStatusPill.textContent = "♾️ Libre";
     }
-    redeemBox.classList.toggle("hidden", isUnlimited);
-    liveDedBox.classList.toggle("hidden", pCfg.allowDedications === false);
+    topStatusPill.className = "pill pill-party";
+  } else {
+    topStatusPill.textContent = `🎟️ ${creds} ${creds===1?"voto":"votos"}`;
+    topStatusPill.className = "pill pill-live";
+  }
 
-    npTitle.textContent = d.nowPlaying ? d.nowPlaying.title : "Sin canción activa";
-    npArtist.textContent = d.nowPlaying ? d.nowPlaying.artist : "-";
+  partyNameBar.classList.toggle("hidden", !isParty);
+  ctaDedicationBtn.classList.toggle("hidden", pCfg.allowDedications === false);
+  propDedBox.classList.toggle("hidden", pCfg.allowDedications === false);
+  propKaraokeWrap.classList.toggle("hidden", pCfg.allowGuestKaraoke === false);
 
-    const showSkip = isParty && (pCfg.skipVoteEnabled !== false) && !!d.nowPlaying;
-    skipVoteBtn.classList.toggle("hidden", !showSkip);
-    if(showSkip){
-      const curVotes = d.activeSkipVote ? d.activeSkipVote.votes : 0;
-      const th = d.activeSkipVote ? d.activeSkipVote.threshold : (pCfg.skipVotesThreshold || 3);
-      skipVoteBtn.textContent = `⏭ Saltar (${curVotes}/${th})`;
+  syncBarCooldown();
+  ctaProposeTitle.textContent = isParty ? "¿Qué tema querés escuchar o dedicar?" : "¿Querés proponer una canción?";
+  ctaProposeSub.textContent = !isParty && proposeCooldown > 0
+    ? `⏳ Podrás proponer en ${fmtSec(proposeCooldown)}`
+    : (isParty ? (effectiveThreshold<=1 ? "Pedí gratis + Dedicatoria en TV y Karaoke 🎤" : `Pedí gratis · Con ${effectiveThreshold} votos sube a la cola`) : "Proponé libremente · Con 5 votos pasa a la TV");
+  propHeading.textContent = isParty ? "Pedir Tema para la Fiesta" : "Proponer una Canción";
+
+  // Now Playing
+  const np = d.nowPlaying;
+  const pb = d.playback || {};
+  if(np){
+    const key = np.id || np.trackId || np.title;
+    if(key !== npTrackKey){ npTrackKey = key; npElapsed = Math.floor(pb.positionSeconds || 0); }
+    else if(typeof pb.positionSeconds === "number" && Math.abs(pb.positionSeconds - npElapsed) > 4){
+      npElapsed = Math.floor(pb.positionSeconds);
     }
+    npDuration = np.durationSeconds || 210;
+    npPaused = !!pb.isPaused;
 
-    if(d.activeDuel){
-      duelCard.classList.remove("hidden");
-      duelBtnA.textContent = `${d.activeDuel.trackA?.title || "A"} (${d.activeDuel.votesA||0})`;
-      duelBtnB.textContent = `${d.activeDuel.trackB?.title || "B"} (${d.activeDuel.votesB||0})`;
-    } else duelCard.classList.add("hidden");
+    npStatusPill.textContent = "● ON AIR";
+    npStatusPill.className = "pill pill-onair";
+    npStatusLabel.textContent = "Sonando Ahora";
+    npVotePill.textContent = (np.voteCount||0) > 0 ? `🔥 ${np.voteCount} ${np.voteCount===1?"voto":"votos"}` : "🔥 Selección Bar";
+    npTitle.textContent = np.title;
+    npArtist.textContent = np.artist;
+    npThumbWrap.innerHTML = np.thumbnailUrl ? `<img class="thumb" style="width:62px;height:62px;" src="${esc(np.thumbnailUrl)}" alt="" />` : "🎵";
+    let tags = "";
+    if(np.isKaraoke || pb.karaokeMode) tags += `<span class="pill pill-live" style="font-size:10px;">🎤 KARAOKE</span>`;
+    if(np.guestName) tags += `<span class="pill" style="font-size:10px;">👤 ${esc(np.guestName)}</span>`;
+    if(np.dedication) tags += `<span class="pill pill-party" style="font-size:10px;">💌 ${esc(np.dedication)}</span>`;
+    npTags.innerHTML = tags;
+    npProgressBox.classList.remove("hidden");
+    renderNpProgress();
+    dedNpBanner.classList.remove("hidden");
+    dedNpBanner.innerHTML = `🎉 Sonando ahora: <strong>${esc(np.title)}</strong>`;
+  } else {
+    npTrackKey = "";
+    npStatusPill.textContent = "● FONDO";
+    npStatusPill.className = "pill";
+    npStatusLabel.textContent = "Playlist del Local";
+    npVotePill.textContent = "En espera";
+    npTitle.textContent = "Playlist del local en curso";
+    npArtist.textContent = "Votá un tema de la cola o proponé uno nuevo";
+    npThumbWrap.innerHTML = "🎵";
+    npTags.innerHTML = "";
+    npProgressBox.classList.add("hidden");
+    dedNpBanner.classList.add("hidden");
+  }
 
-    if(d.activeRoulette){
-      roulCard.classList.remove("hidden");
-      roulTitle.textContent = `${d.activeRoulette.winner?.title || ""} — ${d.activeRoulette.winner?.artist || ""}`;
-    } else roulCard.classList.add("hidden");
+  // Skip Vote
+  const showSkip = isParty && pCfg.skipVoteEnabled !== false && !!np;
+  skipVoteBtn.classList.toggle("hidden", !showSkip);
+  if(showSkip){
+    const curVotes = d.activeSkipVote ? d.activeSkipVote.votes : 0;
+    const th = d.activeSkipVote ? d.activeSkipVote.threshold : (pCfg.skipVotesThreshold || 3);
+    const already = skippedTrackId === npTrackKey;
+    skipVoteBtn.disabled = already;
+    skipVoteBtn.textContent = already ? `✓ Votaste saltar (${curVotes}/${th})` : `⏭ Votar para cambiar canción (${curVotes}/${th})`;
+  }
 
-    const q=d.queue||[];
-    qList.innerHTML = q.length===0 ? '<div class="muted">Todavía no hay temas en cola</div>' : q.map(it=>`
-      <div class="item">
-        <div style="min-width:0;flex:1"><div style="font-weight:700;font-size:14px">${esc(it.title)}</div><div class="muted">${esc(it.artist)} · ${it.voteCount} votos</div></div>
-        <div class="row">
-          ${isTurbo ? `<button class="btn btn-turbo" onclick="vote('${it.id}',true)">🔥 +3</button>` : ""}
-          <button class="btn btn-primary" onclick="vote('${it.id}',false)">▲ Votar</button>
+  // Roulette
+  if(d.activeRoulette && d.activeRoulette.winner){
+    roulBanner.classList.remove("hidden");
+    roulWinnerTxt.textContent = `${d.activeRoulette.winner.title} — ${d.activeRoulette.winner.artist}`;
+  } else {
+    roulBanner.classList.add("hidden");
+  }
+
+  // Duel Modal
+  if(d.activeDuel){
+    const did = d.activeDuel.duelId || "";
+    duelChoiceA.innerHTML = `<div style="text-align:left;min-width:0;"><div style="font-size:10px;opacity:.8;">ESQUINA A · ${d.activeDuel.votesA||0} votos</div><div style="font-size:15px;font-weight:900;">${esc(d.activeDuel.trackA?.title)}</div></div><span>${votedDuelId===did?"✓":"Votar A"}</span>`;
+    duelChoiceB.innerHTML = `<div style="text-align:left;min-width:0;"><div style="font-size:10px;opacity:.8;">ESQUINA B · ${d.activeDuel.votesB||0} votos</div><div style="font-size:15px;font-weight:900;">${esc(d.activeDuel.trackB?.title)}</div></div><span>${votedDuelId===did?"✓":"Votar B"}</span>`;
+    duelChoiceA.disabled = votedDuelId===did;
+    duelChoiceB.disabled = votedDuelId===did;
+    if(did && did !== lastSeenDuelId){
+      lastSeenDuelId = did;
+      duelModal.style.display = "flex";
+    }
+  } else {
+    duelModal.style.display = "none";
+  }
+
+  // Cola Activa (En Salón)
+  const q = d.queue || [];
+  queueCountBadge.textContent = q.length + " en cola";
+  const showTurbo = isParty && pCfg.partyMode === "hybrid_turbo";
+  queueList.innerHTML = q.length===0
+    ? `<div class="card" style="text-align:center;padding:20px;"><div style="font-size:26px;">💿</div><div class="title" style="margin-top:6px;">No hay canciones en la cola activa</div><div class="muted" style="margin-top:4px;">${effectiveThreshold<=1?"Pedí el primer tema de la noche.":"Las propuestas necesitan "+effectiveThreshold+" votos para sonar."}</div></div>`
+    : q.map((it, idx)=>renderTrackRow(it, idx+1, false, showTurbo)).join("");
+
+  // Pre-Cola (Propuestas)
+  const props = d.proposals || [];
+  preQueueSection.classList.toggle("hidden", effectiveThreshold <= 1 && props.length === 0);
+  preQueueSub.textContent = `Pedidos del público · Con ${effectiveThreshold} votos pasan a la cola activa`;
+  propCountBadge.textContent = `${props.length} ${props.length===1?"candidata":"candidatas"}`;
+  proposalsList.innerHTML = props.length===0
+    ? `<div class="card" style="text-align:center;padding:18px;"><div class="title">No hay propuestas en votación</div><div class="muted" style="margin-top:4px;">Proponé un tema para que todos lo voten.</div><button class="btn btn-sm btn-primary" style="margin-top:10px;" onclick="setTab('proponer')">Proponer canción</button></div>`
+    : props.map((it, idx)=>renderTrackRow(it, idx+1, true, showTurbo)).join("");
+
+  // Tab Canjear + Mi Mesa / Mi Fiesta
+  redeemBigCreds.textContent = creds;
+  const votedItems = [];
+  if(np && np.myVote) votedItems.push({...np, _status:"Sonando Ahora"});
+  q.forEach(it=>{ if(it.myVote) votedItems.push({...it, _status:"En Cola"}); });
+  props.forEach(it=>{ if(it.myVote) votedItems.push({...it, _status:"Pre-Cola"}); });
+
+  actHeroLbl.textContent = isParty ? "TU ESTADO EN LA FIESTA" : "CRÉDITOS DE JUKEBOX";
+  actCredsVal.textContent = unlimited ? "♾️" : creds;
+  actCredsSub.textContent = unlimited ? "Votos Ilimitados" : (creds===1?"Disponible":"Disponibles");
+  actCtaBtn.textContent = isParty ? "🎶 Pedir Tema" : "⚡ Cargar Más";
+  actVotedStat.textContent = `${votedItems.length} ${votedItems.length===1?"tema":"temas"}`;
+  const pUsed = me?.proposalsUsed ?? 0;
+  const pMax = me?.maxProposals ?? (isParty ? 99 : 5);
+  actPropStat.textContent = isParty ? `${pUsed} pedidos` : `${pUsed} / ${pMax}`;
+  actQuotaTxt.textContent = isParty ? `${pUsed} enviados` : `${pUsed} de ${pMax}`;
+  actQuotaBar.style.width = Math.max(6, Math.min(100, (pUsed / Math.max(1, pMax)) * 100)) + "%";
+  actTotalVotedPill.textContent = votedItems.length;
+  votedHistoryList.innerHTML = votedItems.length === 0
+    ? `<div class="muted" style="text-align:center;padding:12px;">Todavía no votaste canciones esta noche.</div>`
+    : votedItems.map(it=>`
+      <div class="subcard row">
+        <div style="min-width:0;flex:1;"><div class="title" style="font-size:13.5px;">${esc(it.title)}</div><div class="muted">${esc(it.artist)}</div></div>
+        <span class="pill pill-live">${it._status}</span>
+      </div>`).join("");
+}
+
+function renderTrackRow(it, rank, isProposal, showTurbo){
+  const thumb = it.thumbnailUrl ? `<img class="thumb" src="${esc(it.thumbnailUrl)}" alt="" />` : `<div class="thumb">🎵</div>`;
+  const need = it.neededVotes || effectiveThreshold;
+  const pct = Math.min(100, Math.round(((it.voteCount||0) / Math.max(1, need)) * 100));
+  const voteBtn = it.myVote
+    ? `<button class="btn btn-sm btn-ok" disabled>✓ Votado</button>`
+    : `<button class="btn btn-sm btn-primary" onclick="voteItem('${it.id}',false)">▲ Votar</button>`;
+  const turboBtn = showTurbo
+    ? `<button class="btn btn-sm btn-turbo" ${turboCooldown>0?"disabled":""} onclick="voteItem('${it.id}',true)">${turboCooldown>0?"⏳"+turboCooldown+"s":"🔥+3"}</button>`
+    : "";
+  return `
+    <div class="track-row">
+      <div style="width:22px;text-align:center;font-weight:900;color:var(--muted);font-size:13px;">#${rank}</div>
+      ${thumb}
+      <div style="min-width:0;flex:1;">
+        <div class="title" style="font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(it.title)}</div>
+        <div class="muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(it.artist)} · ${fmtSec(it.durationSeconds)}</div>
+        <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:3px;">
+          <span class="pill" style="font-size:10px;">🔥 ${it.voteCount||0}${isProposal?"/"+need:""} votos</span>
+          ${it.isKaraoke?'<span class="pill pill-live" style="font-size:10px;">🎤</span>':""}
+          ${it.guestName?`<span class="pill" style="font-size:10px;">${esc(it.guestName)}</span>`:""}
         </div>
-      </div>`).join("");
-  }catch(e){vName.textContent=e.message;}
+        ${isProposal?`<div class="prog-track" style="height:5px;margin-top:5px;"><div class="prog-fill" style="width:${pct}%;background:var(--amber);"></div></div>`:""}
+      </div>
+      <div style="display:flex;flex-direction:column;gap:5px;align-items:flex-end;">
+        ${voteBtn}${turboBtn}
+      </div>
+    </div>`;
 }
 
-async function join(){
-  try{const r=await api("/api/guest/"+encodeURIComponent(slug)+"/join",{method:"POST",body:JSON.stringify({displayName:gName.value})});token=r.token;localStorage.setItem(tokKey,token);load();}
-  catch(e){toast(e.message);}
+function renderNpProgress(){
+  const pct = Math.min(100, Math.max(4, (npElapsed / Math.max(1, npDuration)) * 100));
+  npProgBar.style.width = pct + "%";
+  npElapsedLbl.textContent = fmtSec(npElapsed);
+  npDurationLbl.textContent = fmtSec(npDuration);
+  npPausedBadge.classList.toggle("hidden", !npPaused);
 }
-async function vote(id,turbo=false){
-  try{await api("/api/guest/"+encodeURIComponent(slug)+"/vote",{method:"POST",body:JSON.stringify({token,itemId:id,turbo})});toast(turbo?"🔥 +3 votos Turbo":"Voto sumado");load();}
-  catch(e){toast(e.message);}
+
+function setTab(name){
+  activeTab = name;
+  ["vivo","proponer","canjear","actividad"].forEach(n=>{
+    document.getElementById("view-"+n).classList.toggle("hidden", n!==name);
+    document.getElementById("nav-"+n)?.classList.toggle("active", n===name);
+  });
+  window.scrollTo({top:0, behavior:"smooth"});
 }
-async function voteDuel(choice){
-  try{await api("/api/guest/"+encodeURIComponent(slug)+"/duel-vote",{method:"POST",body:JSON.stringify({token,choice})});toast("Voto de duelo enviado");load();}
-  catch(e){toast(e.message);}
+function onTopPillTap(){
+  setTab(pCfg.venueType==="party" ? "actividad" : "canjear");
 }
-async function voteSkip(){
-  try{const r=await api("/api/guest/"+encodeURIComponent(slug)+"/skip-vote",{method:"POST",body:JSON.stringify({token})});toast(r.passed?"⏭ Tema saltado por votación":"Voto para saltar registrado");load();}
-  catch(e){toast(e.message);}
+function onActCta(){
+  setTab(pCfg.venueType==="party" ? "proponer" : "canjear");
 }
-async function sendGuestDedication(){
-  try{await api("/api/guest/"+encodeURIComponent(slug)+"/dedication",{method:"POST",body:JSON.stringify({token,message:liveDedMsg.value})});liveDedMsg.value="";toast("💌 Dedicatoria enviada a la TV");}
-  catch(e){toast(e.message);}
-}
-async function search(){
-  const q=qInput.value.trim(); if(!q)return;
-  sResults.innerHTML='<div class="muted">Buscando...</div>';
+
+async function voteItem(id, turbo){
   try{
-    const r=await api("/api/youtube/search?q="+encodeURIComponent(q));
-    window._res=r.results||[];
-    sResults.innerHTML=window._res.map((t,i)=>`
-      <div class="item">
-        <div style="min-width:0;flex:1"><div style="font-weight:700;font-size:14px">${esc(t.title)}</div><div class="muted">${esc(t.artist)}</div></div>
-        <button class="btn btn-primary" onclick="propose(${i})">+ Pedir</button>
-      </div>`).join("");
-  }catch(e){sResults.innerHTML='<div class="muted">'+esc(e.message)+'</div>';}
+    if(!(await ensureJoined())) return;
+    const r = await api("/api/guest/"+encodeURIComponent(slug)+"/vote", {
+      method:"POST", body:JSON.stringify({token, itemId:id, turbo})
+    });
+    if(turbo){
+      turboCooldown = pCfg.turboCooldownSeconds || 180;
+      toast("🔥 ¡Fueguito Turbo! Sumaste +3 votos");
+    } else if(feedData?.proposals?.some(p=>p.id===id) && effectiveThreshold > 1){
+      const vc = r.voteCount || 1;
+      toast(vc >= effectiveThreshold ? `🎉 ¡Alcanzó ${vc}/${effectiveThreshold} votos y subió a la Cola!` : `🗳️ ¡Voto sumado en Pre-Cola! (${vc}/${effectiveThreshold})`);
+    } else {
+      toast("¡Voto computado! La lista se actualizó");
+    }
+    refreshFeed();
+  }catch(e){ toast(e.message); }
 }
-async function propose(i){
-  try{await api("/api/guest/"+encodeURIComponent(slug)+"/propose",{method:"POST",body:JSON.stringify({token,track:window._res[i],dedication:dedInput.value,isKaraoke:kCheck.checked})});dedInput.value="";toast("Tema agregado a la cola");load();}
-  catch(e){toast(e.message);}
+
+function pickChip(label, el){
+  document.querySelectorAll("#genreChips .chip").forEach(c=>c.classList.remove("active"));
+  el.classList.add("active");
+  if(label === "Karaoke"){ propKaraoke.checked = true; chipFilter = ""; }
+  else if(label === "Top Búsquedas"){ chipFilter = ""; }
+  else { chipFilter = label; if(!searchInput.value.trim()){ searchInput.value = label; } }
+  if(searchInput.value.trim()) runSearch();
 }
-async function redeem(){
-  try{const r=await api("/api/guest/"+encodeURIComponent(slug)+"/redeem",{method:"POST",body:JSON.stringify({token,code:codeInput.value})});codeInput.value="";toast("+"+r.addedCredits+" créditos");load();}
-  catch(e){toast(e.message);}
+function onSearchTyped(v){
+  clearTimeout(searchTimer);
+  if(!v.trim()){ searchResults.innerHTML=""; return; }
+  searchTimer = setTimeout(runSearch, 400);
 }
-load();
-setInterval(load, 5000);
+async function pasteQuery(){
+  try{
+    const txt = await navigator.clipboard.readText();
+    if(txt){ searchInput.value = txt.trim(); runSearch(); }
+  }catch(_){ toast("Pegá manualmente en el buscador"); }
+}
+async function runSearch(){
+  const raw = searchInput.value.trim();
+  if(!raw) return;
+  const q = propKaraoke.checked && !raw.toLowerCase().includes("karaoke") ? `${raw} karaoke` : raw;
+  searchResults.innerHTML = '<div class="muted" style="text-align:center;padding:12px;">Buscando canciones...</div>';
+  try{
+    const r = await api("/api/youtube/search?q="+encodeURIComponent(q));
+    window._ytRes = r.results || [];
+    const existingAll = [...(feedData?.queue||[]), ...(feedData?.proposals||[])];
+    searchResults.innerHTML = window._ytRes.length===0
+      ? '<div class="muted" style="text-align:center;padding:12px;">Sin resultados para esa búsqueda</div>'
+      : window._ytRes.map((t,i)=>{
+          const dup = existingAll.find(e=>(t.youtubeVideoId && e.youtubeVideoId===t.youtubeVideoId) || e.title.toLowerCase()===t.title.toLowerCase());
+          const thumb = t.thumbnailUrl ? `<img class="thumb" src="${esc(t.thumbnailUrl)}" alt="" />` : `<div class="thumb">🎵</div>`;
+          const btn = dup
+            ? `<button class="btn btn-sm btn-ok" onclick="voteItem('${dup.id}',false)">▲ Votar existente</button>`
+            : `<button class="btn btn-sm btn-primary" onclick="proposeIdx(${i})">+ Pedir</button>`;
+          return `
+            <div class="track-row">
+              ${thumb}
+              <div style="min-width:0;flex:1;">
+                <div class="title" style="font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(t.title)}</div>
+                <div class="muted">${esc(t.artist)} · ${fmtSec(t.durationSeconds)}</div>
+              </div>
+              ${btn}
+            </div>`;
+        }).join("");
+  }catch(e){ searchResults.innerHTML = `<div class="muted">${esc(e.message)}</div>`; }
+}
+
+async function proposeIdx(i){
+  const t = window._ytRes?.[i]; if(!t) return;
+  if(pCfg.venueType !== "party" && proposeCooldown > 0){
+    toast(`Esperá ${fmtSec(proposeCooldown)} antes de proponer otro tema`);
+    return;
+  }
+  try{
+    if(!(await ensureJoined())) return;
+    await api("/api/guest/"+encodeURIComponent(slug)+"/propose", {
+      method:"POST",
+      body:JSON.stringify({
+        token, track:t,
+        guestName: propGuestName.value.trim(),
+        dedication: propDedication.value.trim(),
+        isKaraoke: propKaraoke.checked
+      })
+    });
+    propDedication.value = "";
+    if(pCfg.venueType !== "party"){
+      localStorage.setItem(COOL_KEY, String(Date.now()));
+      syncBarCooldown();
+      toast(`«${t.title}» propuesta. Con 5 votos sube a la cola`);
+    } else {
+      toast(effectiveThreshold<=1 ? `🎉 ¡«${t.title}» entró directo a la cola!` : `🎉 «${t.title}» entró a votación (${effectiveThreshold} votos)`);
+    }
+    setTab("vivo");
+    refreshFeed();
+  }catch(e){ toast(e.message); }
+}
+
+async function redeemCode(){
+  try{
+    if(!(await ensureJoined())) return;
+    const r = await api("/api/guest/"+encodeURIComponent(slug)+"/redeem", {
+      method:"POST", body:JSON.stringify({token, code:codeInput.value})
+    });
+    codeInput.value = "";
+    toast("🎉 +" + r.addedCredits + " créditos sumados a tu mesa");
+    refreshFeed();
+  }catch(e){ toast(e.message); }
+}
+
+function closeDuelModal(){ duelModal.style.display="none"; }
+async function voteDuel(choice){
+  try{
+    if(!(await ensureJoined())) return;
+    await api("/api/guest/"+encodeURIComponent(slug)+"/duel-vote", {
+      method:"POST", body:JSON.stringify({token, choice})
+    });
+    votedDuelId = feedData?.activeDuel?.duelId || lastSeenDuelId;
+    toast("⚡ Voto enviado al duelo en vivo");
+    refreshFeed();
+  }catch(e){ toast(e.message); }
+}
+
+async function voteSkip(){
+  try{
+    if(!(await ensureJoined())) return;
+    const r = await api("/api/guest/"+encodeURIComponent(slug)+"/skip-vote", {
+      method:"POST", body:JSON.stringify({token})
+    });
+    skippedTrackId = npTrackKey;
+    toast(r.passed ? "⏭️ ¡Votación alcanzada! Cambiando tema..." : "🗳️ Voto para cambiar tema registrado");
+    refreshFeed();
+  }catch(e){ toast(e.message); }
+}
+
+function openDedModal(){ updateDedPreview(); dedModal.style.display="flex"; }
+function closeDedModal(){ dedModal.style.display="none"; }
+function addDedEmoji(em){ if((dedMsg.value+em).length<=90){ dedMsg.value+=em; updateDedPreview(); } }
+function pickDedStyle(st, el){
+  dedStyle = st;
+  document.querySelectorAll("#dedStyleChips .chip").forEach(c=>c.classList.remove("active"));
+  el.classList.add("active");
+  dedPreviewBox.className = "preview-" + st;
+}
+function updateDedPreview(){
+  dedLenLbl.textContent = dedMsg.value.length + "/90";
+  dedPreviewAuthor.textContent = dedNick.value.trim() || "Anónimo";
+  dedPreviewTxt.textContent = dedMsg.value.trim() || "¡Tu mensaje aparecerá acá!";
+}
+async function submitDedication(){
+  try{
+    if(!(await ensureJoined())) return;
+    await api("/api/guest/"+encodeURIComponent(slug)+"/dedication", {
+      method:"POST",
+      body:JSON.stringify({token, message:dedMsg.value, style:dedStyle})
+    });
+    dedMsg.value = "";
+    closeDedModal();
+    toast("💌 ¡Dedicatoria enviada! Aparecerá en vivo en la TV");
+  }catch(e){ toast(e.message); }
+}
+
+function connectWs(){
+  try{
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    ws = new WebSocket(`${proto}//${location.host}/ws/${encodeURIComponent(slug)}?role=guest`);
+    ws.onmessage = (ev)=>{
+      try{
+        const m = JSON.parse(ev.data);
+        if(m.type === "tv:feed" && m.tvFeed){ refreshFeed(); }
+        else if(m.type === "room:snapshot" && m.snapshot?.anchor){
+          const a = m.snapshot.anchor;
+          npPaused = !!a.isPaused;
+          if(typeof a.anchorPositionSec === "number") npElapsed = Math.floor(a.anchorPositionSec);
+          renderNpProgress();
+        } else if(m.type === "sync:anchor" && m.anchor){
+          npPaused = !!m.anchor.isPaused;
+          if(typeof m.anchor.anchorPositionSec === "number") npElapsed = Math.floor(m.anchor.anchorPositionSec);
+          renderNpProgress();
+          refreshFeed();
+        } else if(m.type === "party:event" && m.payload){
+          if(m.payload.type === "party_votes_reloaded") toast("🔄 ¡El anfitrión recargó los votos!");
+          if(m.payload.type === "party_skip_vote_passed") toast("⏭️ ¡Se alcanzó la votación para cambiar de tema!");
+          refreshFeed();
+        }
+      }catch(_){}
+    };
+    ws.onclose = ()=>{ setTimeout(connectWs, 4000); };
+  }catch(_){ setTimeout(connectWs, 5000); }
+}
+
+setInterval(()=>{
+  if(npTrackKey && !npPaused && npElapsed < npDuration){
+    npElapsed++;
+    renderNpProgress();
+  }
+  if(turboCooldown > 0){
+    turboCooldown--;
+    if(pCfg.venueType==="party" && pCfg.partyMode==="hybrid_turbo"){
+      topStatusPill.textContent = turboCooldown > 0 ? `🔥 ${turboCooldown}s` : "🔥 Turbo";
+    }
+    document.querySelectorAll(".btn-turbo").forEach(b=>{
+      b.disabled = turboCooldown > 0;
+      b.textContent = turboCooldown > 0 ? `⏳${turboCooldown}s` : "🔥+3";
+    });
+  }
+  if(proposeCooldown > 0){
+    syncBarCooldown();
+  }
+}, 1000);
+
+refreshFeed().then(()=>connectWs());
+setInterval(refreshFeed, 15000);
 </script>
 </body>
 </html>

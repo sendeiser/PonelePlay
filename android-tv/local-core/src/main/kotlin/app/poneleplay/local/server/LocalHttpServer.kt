@@ -52,7 +52,7 @@ class LocalHttpServer(
     private val assetLoader: (String) -> ByteArray?,
     private val onEqChanged: (AudioEqConfig) -> Unit = {},
     private val onServerEvent: () -> Unit = {},
-    private val appVersion: String = "3.5.1",
+    private val appVersion: String = "3.5.2",
     private val hostPlatform: String = "android-tv"
 ) {
     private var engine: EmbeddedServer<*, *>? = null
@@ -99,10 +99,10 @@ class LocalHttpServer(
                     call.respondJson(
                         JSONObject()
                             .put("ok", true)
-                            .put("versionCode", 17)
-                            .put("versionName", "3.5.1")
+                            .put("versionCode", 18)
+                            .put("versionName", "3.5.2")
                             .put("apkUrl", "https://poneleplay.netlify.app/tv.apk")
-                            .put("releaseNotes", "Android TV v3.5.1: diálogos más amplios en TV, Modo Fiesta completo y controles ampliados de Cabina.")
+                            .put("releaseNotes", "Android TV v3.5.2: cliente invitado completo (Bar + Fiesta + Pre-Cola + Dedicatorias + Mi Mesa + WebSocket en vivo).")
                             .put("mandatory", false)
                     )
                 }
@@ -455,6 +455,9 @@ class LocalHttpServer(
                     val slug = call.parameters["slug"].orEmpty()
                     try {
                         val res = repo.reloadAllGuestVotes(slug)
+                        CoroutineScope(Dispatchers.IO).launch {
+                            syncEngine.broadcastPartyEvent(slug, JSONObject().put("type", "party_votes_reloaded"))
+                        }
                         call.respondJson(res)
                     } catch (ex: LocalVenueException) {
                         call.respondError(ex.statusCode, ex.code, ex.message)
@@ -575,15 +578,7 @@ class LocalHttpServer(
                     try {
                         val feed = repo.buildTvFeedJson(slug, requestBaseUrl(call), boundPort)
                         val participant = repo.getParticipantByToken(slug, pToken)
-                        if (participant != null) {
-                            feed.put("participant", JSONObject().apply {
-                                put("id", participant["id"])
-                                put("displayName", participant["display_name"])
-                                put("credits", participant["credits"])
-                            })
-                        } else {
-                            feed.put("participant", JSONObject.NULL)
-                        }
+                        repo.enrichGuestFeed(slug, feed, participant)
                         call.respondJson(feed)
                     } catch (ex: LocalVenueException) {
                         call.respondError(ex.statusCode, ex.code, ex.message)
@@ -594,7 +589,11 @@ class LocalHttpServer(
                     val slug = call.parameters["slug"].orEmpty()
                     try {
                         val body = JSONObject(call.receiveText())
-                        val res = repo.joinGuest(slug, body.optString("displayName", ""))
+                        val res = repo.joinGuest(
+                            slug = slug,
+                            displayNameRaw = body.optString("displayName", ""),
+                            existingToken = body.optString("token", "").takeIf { it.isNotBlank() }
+                        )
                         call.respondJson(res)
                     } catch (ex: LocalVenueException) {
                         call.respondError(ex.statusCode, ex.code, ex.message)
@@ -707,7 +706,8 @@ class LocalHttpServer(
                             participantToken = body.optString("token", ""),
                             trackObj = trackObj,
                             dedication = body.optString("dedication", ""),
-                            isKaraoke = body.optBoolean("isKaraoke", false)
+                            isKaraoke = body.optBoolean("isKaraoke", false),
+                            guestNameOverride = body.optString("guestName", "").takeIf { it.isNotBlank() }
                         )
                         val feed = repo.buildTvFeedJson(slug, requestBaseUrl(call), boundPort)
                         CoroutineScope(Dispatchers.IO).launch {

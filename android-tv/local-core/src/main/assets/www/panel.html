@@ -204,6 +204,13 @@
         <button class="btn btn-sm btn-danger" onclick="clearQueue()">🧹 Limpiar Cola</button>
       </div>
       <div id="queueList" style="display:flex;flex-direction:column;gap:8px;"></div>
+      <div id="proposalsSection" class="hidden" style="display:flex;flex-direction:column;gap:8px;margin-top:8px;padding-top:10px;border-top:1px solid var(--border);">
+        <div class="row">
+          <strong style="font-size:14px;color:var(--amber);">Propuestas en Pre-Cola (<span id="propCount">0</span>)</strong>
+          <span class="sub">Tocá ⬆ para aprobar directo a la cola</span>
+        </div>
+        <div id="proposalsList" style="display:flex;flex-direction:column;gap:8px;"></div>
+      </div>
     </div>
 
     <!-- TAB MODO FIESTA -->
@@ -513,10 +520,23 @@ async function refreshNight(){
     qCount.textContent = q.length;
     queueList.innerHTML = q.length===0 ? '<div class="muted">Cola vacía</div>' : q.map(it=>`
       <div class="item">
-        <div style="min-width:0;flex:1"><div class="title">${esc(it.title)}</div><div class="sub">${esc(it.artist)} · ${it.voteCount} votos</div></div>
+        <div style="min-width:0;flex:1"><div class="title">${esc(it.title)}</div><div class="sub">${esc(it.artist)} · ${it.voteCount} votos${it.guestName?" · "+esc(it.guestName):""}</div></div>
         <div class="row">
           <button class="btn btn-sm btn-primary" onclick="qAct('play_now','${it.id}')">▶</button>
           <button class="btn btn-sm" onclick="qAct('boost','${it.id}')">⬆</button>
+          <button class="btn btn-sm btn-danger" onclick="qAct('veto','${it.id}')">✕</button>
+        </div>
+      </div>`).join("");
+
+    const props = d.proposals || [];
+    propCount.textContent = props.length;
+    proposalsSection.classList.toggle("hidden", props.length===0);
+    proposalsList.innerHTML = props.map(it=>`
+      <div class="item">
+        <div style="min-width:0;flex:1"><div class="title">${esc(it.title)}</div><div class="sub">${esc(it.artist)} · ${it.voteCount}/${it.neededVotes||5} votos${it.guestName?" · "+esc(it.guestName):""}</div></div>
+        <div class="row">
+          <button class="btn btn-sm btn-primary" onclick="qAct('play_now','${it.id}')">▶</button>
+          <button class="btn btn-sm btn-ok" onclick="qAct('boost','${it.id}')">⬆</button>
           <button class="btn btn-sm btn-danger" onclick="qAct('veto','${it.id}')">✕</button>
         </div>
       </div>`).join("");
