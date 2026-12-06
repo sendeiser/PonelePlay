@@ -18,6 +18,7 @@ import {
   ListMusic,
   PlayCircle,
   Plus,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Tv,
@@ -60,7 +61,15 @@ import {
 import { ManualPlaybackModal } from "./manual-playback-modal";
 import { TvDevicesManagerModal } from "./tv-devices-manager-modal";
 import { LanSyncModal } from "./lan-sync-modal";
+import { AudioEqualizerModal } from "./audio-equalizer-modal";
 import { PanelAudioEngine, type PanelAudioEngineRef } from "./panel-audio-engine";
+import {
+  DEFAULT_EQUALIZER_CONFIG,
+  isHighRiskGain,
+  loadEqualizerConfig,
+  saveEqualizerConfig,
+  type EqualizerConfig,
+} from "@/lib/domain/equalizer";
 import { isClientLocalRuntime } from "@/lib/local/client-runtime";
 import {
   acquireSyncClient,
@@ -121,6 +130,9 @@ export function PanelPlaybackFooter({
   const [manualModalOpen, setManualModalOpen] = useState(false);
   const [tvManagerOpen, setTvManagerOpen] = useState(false);
   const [lanSyncModalOpen, setLanSyncModalOpen] = useState(false);
+  const [eqModalOpen, setEqModalOpen] = useState(false);
+  const [eqConfig, setEqConfig] = useState<EqualizerConfig>(DEFAULT_EQUALIZER_CONFIG);
+  const eqHydratedRef = useRef(false);
   const [feedbackToast, setFeedbackToast] = useState<string | null>(null);
 
   // Expandable Queue & Remote Deck Drawer
@@ -173,6 +185,24 @@ export function PanelPlaybackFooter({
       setIsLocalRuntimeMode(true);
     }
   }, [isLocal]);
+
+  // Hydrate equalizer config per venue and sync to Electron Desktop IPC
+  useEffect(() => {
+    eqHydratedRef.current = false;
+    const loaded = loadEqualizerConfig(slug);
+    eqHydratedRef.current = true;
+    setEqConfig(loaded);
+  }, [slug]);
+
+  useEffect(() => {
+    if (!eqHydratedRef.current) return;
+    saveEqualizerConfig(slug, eqConfig);
+    if (typeof window !== "undefined") {
+      (
+        window as { poneleplayDesktop?: { setAudioEqualizer?: (c: EqualizerConfig) => void } }
+      ).poneleplayDesktop?.setAudioEqualizer?.(eqConfig);
+    }
+  }, [slug, eqConfig]);
 
   // Load venue fallback tracks so cabina and TV always have music playing
   useEffect(() => {
@@ -1430,6 +1460,13 @@ export function PanelPlaybackFooter({
         </div>
       )}
 
+      <AudioEqualizerModal
+        isOpen={eqModalOpen}
+        onClose={() => setEqModalOpen(false)}
+        config={eqConfig}
+        onChange={setEqConfig}
+      />
+
       {/* Sticky Bottom Control Bar */}
       <footer className={`fixed bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] md:bottom-0 left-0 ${
           isSidebarCollapsed ? "md:left-[74px]" : "md:left-60"
@@ -1882,6 +1919,27 @@ export function PanelPlaybackFooter({
               </button>
             )}
 
+            <button
+              type="button"
+              onClick={() => setEqModalOpen(true)}
+              className={`h-8 shrink-0 flex items-center gap-1.5 px-2.5 rounded-xl border text-xs font-semibold transition-all active:scale-95 cursor-pointer ${
+                isHighRiskGain(eqConfig)
+                  ? "bg-th-danger-soft border-th-danger/50 text-th-danger"
+                  : eqConfig.enabled
+                    ? "bg-th-accent-soft border-th-accent/40 text-th-accent"
+                    : "bg-th-recessed border-th-border text-th-text-2 hover:text-th-text"
+              }`}
+              title="Ecualizador & Ganancia dB"
+              aria-label="Abrir ecualizador y ganancia dB"
+            >
+              <SlidersHorizontal className="size-3.5 shrink-0" />
+              <span className="font-mono text-[11px] font-bold">
+                {eqConfig.enabled && eqConfig.preampDb !== 0
+                  ? `EQ ${eqConfig.preampDb > 0 ? `+${eqConfig.preampDb}` : eqConfig.preampDb}dB`
+                  : "EQ"}
+              </span>
+            </button>
+
             <div className="h-8 shrink-0 flex items-center gap-2 bg-th-recessed px-2.5 rounded-xl border border-th-border">
               <button
                 type="button"
@@ -1924,6 +1982,7 @@ export function PanelPlaybackFooter({
         isLocalRuntime={isLocalRuntimeMode}
         syncConnected={syncStatus.connected}
         useSyncBarrier={syncStatus.connected && audioRouting === "BOTH"}
+        eqConfig={eqConfig}
         onTrackEnded={() => void handleSkipNextRef.current()}
         onProgress={(curr, dur) => {
           setElapsed(Math.floor(curr));

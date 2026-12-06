@@ -4,6 +4,7 @@
 const { spawn } = require("node:child_process");
 const path = require("node:path");
 const lifecycle = require("./lib/lifecycle");
+const eqBridge = require("./lib/eq-bridge");
 
 const {
   resolveAppServerRoot,
@@ -17,12 +18,28 @@ const {
   installLocalOnlyNetworkGuard,
 } = lifecycle;
 
+const {
+  DEFAULT_EQ_CONFIG,
+  sanitizeDesktopEqConfig,
+  isYoutubeFrameUrl,
+  buildYoutubeFrameEqScript,
+} = eqBridge;
+
 // Embedded 16x16 minimal PNG fallback icon so Tray works even without external icon assets
 const FALLBACK_TRAY_ICON_DATA_URL =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAWUlEQVR42mNgGGjACMWMUEwQ/P9/kAAjAwMDAwMTAwMDk2IQP1DAgImBgYGBmYGBgYGBgZGBgYGBgYGBgYGRgeE/AwMDE5BgYGD4z8DAwMQw0AADAK6mCxG+2J1DAAAAAElFTkSuQmCC";
 
 function bootDesktopShell() {
-  const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, session } = require("electron");
+  const {
+    app,
+    BrowserWindow,
+    Tray,
+    Menu,
+    nativeImage,
+    ipcMain,
+    session,
+    webFrameMain,
+  } = require("electron");
 
   if (app.commandLine && typeof app.commandLine.appendSwitch === "function") {
     app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
@@ -33,6 +50,19 @@ function bootDesktopShell() {
   let serverChild = null;
   let discoveredPort = null;
   let serverExitInfo = null;
+  let currentEqConfig = { ...DEFAULT_EQ_CONFIG };
+
+  function applyEqToWebContents(webContents, eqConfig) {
+    if (!webContents || webContents.isDestroyed()) return;
+    const frames = webContents.mainFrame?.framesInSubtree;
+    if (!Array.isArray(frames)) return;
+    const script = buildYoutubeFrameEqScript(eqConfig);
+    for (const frame of frames) {
+      if (frame && isYoutubeFrameUrl(frame.url)) {
+        void frame.executeJavaScript(script, true).catch(() => {});
+      }
+    }
+  }
 
   const gotSingleInstanceLock = app.requestSingleInstanceLock();
   if (!gotSingleInstanceLock) {
@@ -221,6 +251,22 @@ function bootDesktopShell() {
 
   ipcMain.on("poneleplay:enter-tray", () => enterTrayMode());
   ipcMain.on("poneleplay:quit", () => void quitCompletely());
+  ipcMain.on("poneleplay:eq-config", (_ev, rawConfig) => {
+    currentEqConfig = sanitizeDesktopEqConfig(rawConfig);
+    for (const win of BrowserWindow.getAllWindows()) {
+      applyEqToWebContents(win.webContents, currentEqConfig);
+    }
+  });
+
+  app.on("web-contents-created", (_ev, contents) => {
+    contents.on("did-frame-finish-load", (_e, isMainFrame, frameProcessId, frameRoutingId) => {
+      if (isMainFrame || !webFrameMain) return;
+      const frame = webFrameMain.fromId(frameProcessId, frameRoutingId);
+      if (frame && isYoutubeFrameUrl(frame.url)) {
+        void frame.executeJavaScript(buildYoutubeFrameEqScript(currentEqConfig), true).catch(() => {});
+      }
+    });
+  });
 
   app.whenReady().then(async () => {
     installLocalOnlyNetworkGuard(session.defaultSession);
@@ -254,5 +300,6 @@ if (process.versions && process.versions.electron) {
 
 module.exports = {
   ...lifecycle,
+  ...eqBridge,
   bootDesktopShell,
 };

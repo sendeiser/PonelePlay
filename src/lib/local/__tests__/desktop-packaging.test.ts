@@ -128,6 +128,8 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
       expect(fs.existsSync(preloadPath)).toBe(true);
       const content = fs.readFileSync(preloadPath, "utf8");
       expect(content).toContain("contextBridge.exposeInMainWorld");
+      expect(content).toContain("setAudioEqualizer");
+      expect(content).toContain("poneleplay:eq-config");
       expect(content).not.toContain("nodeIntegration");
     });
   });
@@ -151,6 +153,7 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
       expect(source).toContain("backgroundThrottling: false");
       expect(source).toContain("autoplay-policy");
       expect(source).toContain("no-user-gesture-required");
+      expect(source).toContain("poneleplay:eq-config");
       expect(combinedSource).toContain("onBeforeSendHeaders");
       expect(combinedSource).toContain("Modo Bandeja (Ocultar UI — máx. ahorro RAM)");
       expect(combinedSource).toContain("Abrir PonelePlay");

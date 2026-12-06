@@ -9,6 +9,11 @@ import {
   useState,
 } from "react";
 import type { PlayerTrack } from "@/lib/api/player";
+import type { EqualizerConfig } from "@/lib/domain/equalizer";
+import {
+  attachWebAudioEqualizer,
+  type WebAudioEqController,
+} from "@/lib/audio/web-audio-eq";
 import { isClientLocalRuntime } from "@/lib/local/client-runtime";
 import type { YTPlayerInstance } from "@/types/youtube";
 import { loadYoutubeIframeApi } from "@/components/player/youtube-engine";
@@ -44,6 +49,7 @@ export interface PanelAudioEngineProps {
   onProgress?: (currentTime: number, duration: number | null) => void;
   onAudioBlockedChange?: (isBlocked: boolean) => void;
   onTrackBuffered?: (videoId: string) => void;
+  eqConfig?: EqualizerConfig;
 }
 
 export interface PanelAudioEngineRef {
@@ -71,6 +77,7 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
       onProgress,
       onAudioBlockedChange,
       onTrackBuffered,
+      eqConfig,
     },
     ref,
   ) {
@@ -81,6 +88,9 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
     );
     const containerRef = useRef<HTMLDivElement>(null);
     const html5AudioRef = useRef<HTMLAudioElement>(null);
+    const eqControllerRef = useRef<WebAudioEqController | null>(null);
+    const eqConfigRef = useRef<EqualizerConfig | undefined>(eqConfig);
+    eqConfigRef.current = eqConfig;
     const playerRef = useRef<YTPlayerInstance | null>(null);
     const ytInitializedRef = useRef(false);
     const currentVideoIdRef = useRef<string>("");
@@ -262,6 +272,13 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
       const isTestEnv = typeof process !== "undefined" && process.env?.NODE_ENV === "test";
       if (!isTestEnv && html5AudioRef.current) {
         try {
+          if (eqConfigRef.current?.enabled && !eqControllerRef.current) {
+            eqControllerRef.current = attachWebAudioEqualizer(html5AudioRef.current);
+          }
+          if (eqControllerRef.current && eqConfigRef.current) {
+            eqControllerRef.current.applyConfig(eqConfigRef.current);
+          }
+          void eqControllerRef.current?.resume();
           html5AudioRef.current.muted = isMutedRef.current;
           html5AudioRef.current.volume = volumeRef.current / 100;
           if (!isPausedRef.current) {
@@ -334,10 +351,17 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
 
       if (fileUrl) {
         trackLoadedAtRef.current = Date.now();
+        if (!isTestEnv && (eqConfigRef.current?.enabled || eqControllerRef.current)) {
+          eqControllerRef.current = attachWebAudioEqualizer(audio);
+          if (eqControllerRef.current && eqConfigRef.current) {
+            eqControllerRef.current.applyConfig(eqConfigRef.current);
+          }
+        }
         audio.src = fileUrl;
         audio.volume = isMuted ? 0 : volume / 100;
         audio.muted = isMuted;
         if (!isPaused && !isTestEnv) {
+          void eqControllerRef.current?.resume();
           try {
             audio.play().catch((err: unknown) => {
               console.warn("Autoplay blocked for local audio:", err);
@@ -360,6 +384,21 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
       };
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [currentTrack?.itemId, currentTrack?.source, currentTrack?.storagePath]);
+
+    // Apply Web Audio API EQ to uploaded HTML5 audio when eqConfig changes
+    useEffect(() => {
+      const isTestEnv = typeof process !== "undefined" && process.env?.NODE_ENV === "test";
+      if (isTestEnv || !eqConfig || !html5AudioRef.current) return;
+      if (eqConfig.enabled && !eqControllerRef.current) {
+        eqControllerRef.current = attachWebAudioEqualizer(html5AudioRef.current);
+      }
+      if (eqControllerRef.current) {
+        eqControllerRef.current.applyConfig(eqConfig);
+        if (eqConfig.enabled && !isPausedRef.current) {
+          void eqControllerRef.current.resume();
+        }
+      }
+    }, [eqConfig]);
 
     // Handle YouTube audio initialization and track changes
     useEffect(() => {

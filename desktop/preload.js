@@ -8,4 +8,5 @@ contextBridge.exposeInMainWorld("poneleplayDesktop", {
   platform: process.platform,
   enterTrayMode: () => ipcRenderer.send("poneleplay:enter-tray"),
   quitApp: () => ipcRenderer.send("poneleplay:quit"),
+  setAudioEqualizer: (config) => ipcRenderer.send("poneleplay:eq-config", config),
 });
