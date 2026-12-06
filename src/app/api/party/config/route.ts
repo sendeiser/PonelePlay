@@ -14,6 +14,15 @@ import {
 
 export const dynamic = "force-dynamic";
 
+const PARTY_CONFIG_CDN_HEADERS: Record<string, string> = {
+  "Cache-Control": "public, max-age=2, s-maxage=3, stale-while-revalidate=5",
+  "Netlify-CDN-Cache-Control": "public, durable, s-maxage=3, stale-while-revalidate=5",
+};
+
+const NO_STORE_HEADERS: Record<string, string> = {
+  "Cache-Control": "no-store, max-age=0",
+};
+
 export async function GET(req: NextRequest) {
   try {
     const slug = req.nextUrl.searchParams.get("slug")?.trim() || "";
@@ -25,7 +34,7 @@ export async function GET(req: NextRequest) {
     if (!forceFresh) {
       const cached = getCachedPartyConfig<Record<string, unknown>>(slug);
       if (cached) {
-        return NextResponse.json(cached);
+        return NextResponse.json(cached, { headers: PARTY_CONFIG_CDN_HEADERS });
       }
     }
 
@@ -80,7 +89,9 @@ export async function GET(req: NextRequest) {
       itemMeta,
     };
     setCachedPartyConfig(slug, payload);
-    return NextResponse.json(payload);
+    return NextResponse.json(payload, {
+      headers: forceFresh ? NO_STORE_HEADERS : PARTY_CONFIG_CDN_HEADERS,
+    });
   } catch (err: unknown) {
     return NextResponse.json(
       { ok: false, error: err instanceof Error ? err.message : "server_error" },
@@ -209,10 +220,13 @@ export async function POST(req: NextRequest) {
       refreshFromOrigin: true,
     });
 
-    return NextResponse.json({
-      ok: true,
-      partyConfig: nextConfig,
-    });
+    return NextResponse.json(
+      {
+        ok: true,
+        partyConfig: nextConfig,
+      },
+      { headers: NO_STORE_HEADERS },
+    );
   } catch (err: unknown) {
     return NextResponse.json(
       { ok: false, error: err instanceof Error ? err.message : "server_error" },

@@ -1,12 +1,18 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { Monitor, ArrowRight, Tv, ShieldCheck, RefreshCw, Loader2 } from "lucide-react";
-import { requestTvPairingCode, checkTvPairingStatus } from "@/lib/api/tv-pairing";
+import {
+  requestTvPairingCode,
+  checkTvPairingStatus,
+  TV_PAIRING_BROADCAST_CHANNEL,
+} from "@/lib/api/tv-pairing";
 
 export default function TvEntryPage() {
   const router = useRouter();
+  const routerRef = useRef(router);
+  routerRef.current = router;
   const [slug, setSlug] = useState("");
   const [pinCode, setPinCode] = useState<string | null>(null);
   const [loadingPin, setLoadingPin] = useState(true);
@@ -29,29 +35,67 @@ export default function TvEntryPage() {
     void generateZeroPin();
   }, [generateZeroPin]);
 
-  // Poll for PIN confirmation from any Cabina
+  // Poll & BroadcastChannel listener for PIN confirmation from any Cabina (with 15-min backoff to avoid idle quota burn)
   useEffect(() => {
     if (!pinCode) return;
     let active = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let broadcastChannel: BroadcastChannel | null = null;
+    const startedAt = Date.now();
 
-    const timer = setInterval(async () => {
+    const navigateToPaired = (targetSlug: string, pairedToken?: string) => {
+      if (!active) return;
+      active = false;
+      if (timer) clearTimeout(timer);
+      const tokenParam = pairedToken ? `?token=${encodeURIComponent(pairedToken)}` : "";
+      routerRef.current.push(`/player/${targetSlug}${tokenParam}`);
+    };
+
+    if (typeof BroadcastChannel !== "undefined") {
+      try {
+        broadcastChannel = new BroadcastChannel(TV_PAIRING_BROADCAST_CHANNEL);
+        broadcastChannel.onmessage = (ev: MessageEvent<{
+          type?: string;
+          code?: string;
+          slug?: string;
+          token?: string;
+        }>) => {
+          const p = ev.data;
+          if (p?.type === "tv_paired" && p.code === pinCode && p.slug) {
+            navigateToPaired(p.slug, p.token);
+          }
+        };
+      } catch {
+        broadcastChannel = null;
+      }
+    }
+
+    const pollOnce = async () => {
       if (!active) return;
       try {
         const res = await checkTvPairingStatus("", pinCode);
         if (active && res.paired && res.slug) {
-          const tokenParam = res.token ? `?token=${encodeURIComponent(res.token)}` : "";
-          router.push(`/player/${res.slug}${tokenParam}`);
+          navigateToPaired(res.slug, res.token);
+          return;
         }
       } catch {
         // Ignore transient polling errors
       }
-    }, 2500);
+      if (!active) return;
+      const delayMs = Date.now() - startedAt < 15 * 60_000 ? 2000 : 15_000;
+      timer = setTimeout(() => void pollOnce(), delayMs);
+    };
+
+    timer = setTimeout(() => void pollOnce(), 2000);
 
     return () => {
       active = false;
-      clearInterval(timer);
+      if (timer) clearTimeout(timer);
+      try {
+        broadcastChannel?.close();
+      } catch {}
     };
-  }, [pinCode, router]);
+  }, [pinCode]);
 
   function handleConnect(targetSlug: string) {
     const cleanSlug = targetSlug.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "");

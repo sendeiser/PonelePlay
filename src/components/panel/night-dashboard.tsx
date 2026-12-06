@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -51,7 +51,11 @@ function formatDuration(seconds: number | null): string {
 export function NightDashboard({ slug, role, staffToken }: NightDashboardProps) {
   const searchParams = useSearchParams();
   const source = useMemo(() => createNightStateSource(slug, "master"), [slug]);
-  const { state, loading, refresh } = useNightState(source);
+  const { state, loading, refresh } = useNightState(source, {
+    pollMs: 25_000,
+    connectedPollMs: 120_000,
+  });
+  const lastRoundRefreshAtRef = useRef<number>(0);
 
   const [confirmClose, setConfirmClose] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -81,20 +85,38 @@ export function NightDashboard({ slug, role, staffToken }: NightDashboardProps) 
   const [cabinaQueueTab, setCabinaQueueTab] = useState<"queue" | "candidates">("queue");
   const [queueFilter, setQueueFilter] = useState("");
 
-  // Sync party config from localStorage and server state
+  // Sync party config from localStorage and server state (fetch once on mount/slug change)
   useEffect(() => {
-    setPartyConfig(getStoredPartyConfig(slug, state?.settings?.partyConfig));
+    let active = true;
+    setPartyConfig(getStoredPartyConfig(slug));
     void fetchServerPartyConfig(slug).then(({ partyConfig: serverCfg }) => {
-      setPartyConfig(serverCfg);
+      if (active) {
+        setPartyConfig(serverCfg);
+      }
     });
     const onPartyChange = (e: Event) => {
       const detail = (e as CustomEvent<{ slug?: string; config?: PartyConfig }>).detail;
       if (!detail?.slug || detail.slug === slug) {
-        setPartyConfig(detail?.config ?? getStoredPartyConfig(slug, state?.settings?.partyConfig));
+        setPartyConfig((prev) => {
+          const next = detail?.config ?? getStoredPartyConfig(slug);
+          return JSON.stringify(next) === JSON.stringify(prev) ? prev : next;
+        });
       }
     };
     window.addEventListener("poneleplay:party-config-changed", onPartyChange);
-    return () => window.removeEventListener("poneleplay:party-config-changed", onPartyChange);
+    return () => {
+      active = false;
+      window.removeEventListener("poneleplay:party-config-changed", onPartyChange);
+    };
+  }, [slug]);
+
+  // Apply server partyConfig updates from NightState purely in-memory (0 network calls)
+  useEffect(() => {
+    if (!state?.settings?.partyConfig) return;
+    const next = getStoredPartyConfig(slug, state.settings.partyConfig);
+    setPartyConfig((prev) =>
+      JSON.stringify(next) === JSON.stringify(prev) ? prev : next,
+    );
   }, [slug, state?.settings?.partyConfig]);
 
   const handlePartyConfigChange = useCallback(
@@ -129,7 +151,11 @@ export function NightDashboard({ slug, role, staffToken }: NightDashboardProps) 
     const interval = setInterval(() => {
       setRoundSecondsLeft((prev) => {
         if (prev <= 1) {
-          void refresh();
+          const now = Date.now();
+          if (now - lastRoundRefreshAtRef.current >= 10_000) {
+            lastRoundRefreshAtRef.current = now;
+            void refresh();
+          }
           return state?.votingRound?.durationSeconds ?? 180;
         }
         return prev - 1;

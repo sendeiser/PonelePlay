@@ -161,7 +161,7 @@ export function PanelPlaybackFooter({
   const nightSource = useMemo(() => createNightStateSource(slug, "master"), [slug]);
   const { state: nightState, loading: nightLoading, refresh: refreshNightState } = useNightState(
     nightSource,
-    { pollMs: 25_000, connectedPollMs: 45_000 },
+    { pollMs: 30_000, connectedPollMs: 120_000 },
   );
 
   useEffect(() => {

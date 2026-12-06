@@ -3,10 +3,13 @@ import { nightStateSchema, type NightState } from "./contracts";
 import type { NightStateSource } from "@/hooks/use-night-state";
 import { partitionQueueAndProposals } from "@/lib/domain/queue";
 import { resolveEffectiveQueueThreshold } from "@/lib/domain/party";
-import type { SyncRole } from "@/lib/sync/protocol";
+import type { SyncRole, SyncRoomSnapshot } from "@/lib/sync/protocol";
 import { acquireSyncClient, releaseSyncClient } from "@/lib/sync/client";
+import { fetchServerPartyConfig, invalidateClientPartyConfigCache } from "./party-control";
 
-export async function fetchNightState(slug: string): Promise<NightState> {
+const nightStateInFlight = new Map<string, Promise<NightState>>();
+
+async function executeFetchNightState(slug: string): Promise<NightState> {
   const supabase = createBrowserSupabase();
 
   const { data, error } = await supabase.rpc("get_night_state" as never, {
@@ -19,25 +22,21 @@ export async function fetchNightState(slug: string): Promise<NightState> {
 
   const parsed = nightStateSchema.parse(data);
 
-  // Enrich with server PartyConfig & guest metadata if available
+  // Enrich with deduplicated/cached server PartyConfig & guest metadata if available
   try {
     if (typeof fetch === "function") {
-      const res = await fetch(`/api/party/config?slug=${encodeURIComponent(slug)}`, {
-        cache: "no-store",
-      });
-      if (res.ok) {
-        const partyRes = await res.json();
-        if (partyRes?.ok && partyRes?.partyConfig) {
-          const partyConfig = partyRes.partyConfig;
-          const itemMeta = (partyRes.itemMeta || {}) as Record<
-            string,
-            {
-              guestName?: string | null;
-              dedication?: string | null;
-              isKaraoke?: boolean;
-              isGuestProposal?: boolean;
-            }
-          >;
+      const partyRes = await fetchServerPartyConfig(slug, { silent: true });
+      if (partyRes?.partyConfig) {
+        const partyConfig = partyRes.partyConfig;
+        const itemMeta = (partyRes.itemMeta || {}) as Record<
+          string,
+          {
+            guestName?: string | null;
+            dedication?: string | null;
+            isKaraoke?: boolean;
+            isGuestProposal?: boolean;
+          }
+        >;
 
           const enrichItem = <
             T extends {
@@ -88,7 +87,6 @@ export async function fetchNightState(slug: string): Promise<NightState> {
             queue: activeQueue,
             candidates: candidateProposals,
           };
-        }
       }
     }
   } catch {
@@ -98,12 +96,54 @@ export async function fetchNightState(slug: string): Promise<NightState> {
   return parsed;
 }
 
+export async function fetchNightState(slug: string): Promise<NightState> {
+  const existing = nightStateInFlight.get(slug);
+  if (existing) {
+    return existing;
+  }
+  const req = executeFetchNightState(slug);
+  nightStateInFlight.set(slug, req);
+  try {
+    return await req;
+  } finally {
+    if (nightStateInFlight.get(slug) === req) {
+      nightStateInFlight.delete(slug);
+    }
+  }
+}
+
+function buildSnapshotFingerprint(snapshot: SyncRoomSnapshot): string {
+  const track = snapshot.anchor?.track;
+  const tvFeed = snapshot.tvFeed as Record<string, unknown> | null;
+  const np = (tvFeed?.nowPlaying as Record<string, unknown> | null) ?? null;
+  const playback = (tvFeed?.playback as Record<string, unknown> | null) ?? null;
+  const queue = Array.isArray(tvFeed?.queue) ? tvFeed.queue : [];
+  const candidates = Array.isArray(tvFeed?.candidates) ? tvFeed.candidates : [];
+  const queueSig = queue
+    .map((item) => {
+      const q = item as Record<string, unknown>;
+      return `${String(q.id ?? "")}:${String(q.voteCount ?? 0)}`;
+    })
+    .join(",");
+  return [
+    String(snapshot.anchor?.seq ?? 0),
+    track?.itemId ?? "",
+    track?.youtubeVideoId ?? "",
+    String(np?.id ?? ""),
+    String(queue.length),
+    queueSig,
+    String(candidates.length),
+    String(playback?.commandSeq ?? 0),
+    String(playback?.lastCommand ?? ""),
+  ].join("|");
+}
+
 export function createNightStateSource(
   slug: string,
   role: SyncRole = "client",
 ): NightStateSource {
   let activeClient: ReturnType<typeof acquireSyncClient> | null = null;
-  let lastNotifiedRevision: number | null = null;
+  let lastSnapshotFingerprint: string | null = null;
 
   return {
     fetch: () => fetchNightState(slug),
@@ -127,15 +167,16 @@ export function createNightStateSource(
 
       if (syncClient.hasTargetsConfigured()) {
         const unsubSnapshot = syncClient.on("room:snapshot", ({ snapshot }) => {
-          if (lastNotifiedRevision === null) {
-            lastNotifiedRevision = snapshot.revision;
+          const fingerprint = buildSnapshotFingerprint(snapshot);
+          if (lastSnapshotFingerprint === null) {
+            lastSnapshotFingerprint = fingerprint;
             if (snapshot.revision > 0) {
               onChange();
             }
             return;
           }
-          if (snapshot.revision !== lastNotifiedRevision) {
-            lastNotifiedRevision = snapshot.revision;
+          if (fingerprint !== lastSnapshotFingerprint) {
+            lastSnapshotFingerprint = fingerprint;
             onChange();
           }
         });
@@ -150,6 +191,7 @@ export function createNightStateSource(
             type === "party_duel_start" ||
             type === "live_dedication"
           ) {
+            invalidateClientPartyConfigCache(slug);
             onChange();
           }
         });

@@ -12,7 +12,11 @@ import {
   RefreshCw,
   Tv,
 } from "lucide-react";
-import { requestTvPairingCode, checkTvPairingStatus } from "@/lib/api/tv-pairing";
+import {
+  requestTvPairingCode,
+  checkTvPairingStatus,
+  TV_PAIRING_BROADCAST_CHANNEL,
+} from "@/lib/api/tv-pairing";
 
 interface TvStandbyScreenProps {
   slug: string;
@@ -40,9 +44,12 @@ export function TvStandbyScreen({
   const [showManualInput, setShowManualInput] = useState(false);
   const [manualError, setManualError] = useState<string | null>(null);
   const isPairedRef = useRef(false);
+  const onPairedRef = useRef(onPaired);
+  onPairedRef.current = onPaired;
 
   // Fetch or refresh pairing PIN code
   const fetchCode = useCallback(async () => {
+    isPairedRef.current = false;
     setLoading(true);
     setError(null);
     try {
@@ -71,11 +78,38 @@ export function TvStandbyScreen({
     void fetchCode();
   }, [fetchCode]);
 
-  // Realtime broadcast listener for instant pairing
+  // Realtime broadcast + same-device BroadcastChannel + stable polling for instant pairing
   useEffect(() => {
     if (!code || isPairedRef.current) return;
     let active = true;
     let channel: import("@supabase/supabase-js").RealtimeChannel | null = null;
+    let broadcastChannel: BroadcastChannel | null = null;
+
+    if (typeof BroadcastChannel !== "undefined") {
+      try {
+        broadcastChannel = new BroadcastChannel(TV_PAIRING_BROADCAST_CHANNEL);
+        broadcastChannel.onmessage = (ev: MessageEvent<{
+          type?: string;
+          code?: string;
+          slug?: string;
+          token?: string;
+        }>) => {
+          if (!active || isPairedRef.current) return;
+          const p = ev.data;
+          if (
+            p?.type === "tv_paired" &&
+            p.token &&
+            (!p.code || p.code === code) &&
+            (!p.slug || p.slug === slug)
+          ) {
+            isPairedRef.current = true;
+            onPairedRef.current(p.token);
+          }
+        };
+      } catch {
+        broadcastChannel = null;
+      }
+    }
 
     void import("@/lib/api/supabase/browser").then(({ createBrowserSupabase }) => {
       if (!active) return;
@@ -100,30 +134,40 @@ export function TvStandbyScreen({
             const p = msg.payload;
             if (p?.token && (!p.code || p.code === code)) {
               isPairedRef.current = true;
-              onPaired(p.token);
+              onPairedRef.current(p.token);
             }
           },
         )
         .subscribe();
     });
 
-    // Fallback polling every 6s (Supabase Realtime broadcast triggers instant pairing)
-    const timer = setInterval(async () => {
+    // Fallback polling every 2s with 15-min backoff to 15s (Supabase Realtime / BroadcastChannel triggers instant pairing)
+    let pollTimer: ReturnType<typeof setTimeout> | null = null;
+    const startedAt = Date.now();
+    const pollOnce = async () => {
       if (!active || isPairedRef.current || !code) return;
       try {
         const res = await checkTvPairingStatus(slug, code);
         if (res.paired && res.token && !isPairedRef.current) {
           isPairedRef.current = true;
-          onPaired(res.token);
+          onPairedRef.current(res.token);
+          return;
         }
       } catch {
         // Non-blocking polling
       }
-    }, 6000);
+      if (!active || isPairedRef.current) return;
+      const delayMs = Date.now() - startedAt < 15 * 60_000 ? 2000 : 15_000;
+      pollTimer = setTimeout(() => void pollOnce(), delayMs);
+    };
+    pollTimer = setTimeout(() => void pollOnce(), 2000);
 
     return () => {
       active = false;
-      clearInterval(timer);
+      if (pollTimer) clearTimeout(pollTimer);
+      try {
+        broadcastChannel?.close();
+      } catch {}
       if (channel) {
         void import("@/lib/api/supabase/browser").then(({ createBrowserSupabase }) => {
           const supabase = createBrowserSupabase();
@@ -131,7 +175,7 @@ export function TvStandbyScreen({
         });
       }
     };
-  }, [code, slug, onPaired]);
+  }, [code, slug]);
 
   const handleCopyCode = () => {
     if (!code) return;

@@ -87,7 +87,7 @@ export function PlayerScreen({ slug }: PlayerScreenProps) {
   const nightSource = useMemo(() => createNightStateSource(slug, "tv"), [slug]);
   const { state: nightState, refresh: refreshNightState } = useNightState(nightSource, {
     pollMs: 30_000,
-    connectedPollMs: 60_000,
+    connectedPollMs: 120_000,
   });
   const [partyConfig, setPartyConfig] = useState<PartyConfig>(DEFAULT_BAR_PARTY_CONFIG);
   const [activeDuel, setActiveDuel] = useState<PartyDuelState | null>(null);
@@ -125,7 +125,7 @@ export function PlayerScreen({ slug }: PlayerScreenProps) {
   // Sync partyConfig + activeDuel + activeRoulette + activeSkipVote from server
   useEffect(() => {
     let active = true;
-    setPartyConfig(getStoredPartyConfig(slug, nightState?.settings?.partyConfig));
+    setPartyConfig(getStoredPartyConfig(slug));
 
     const pollPartyState = async () => {
       try {
@@ -161,12 +161,15 @@ export function PlayerScreen({ slug }: PlayerScreenProps) {
     };
 
     void pollPartyState();
-    const pollInterval = setInterval(() => void pollPartyState(), 30_000);
+    const pollInterval = setInterval(() => void pollPartyState(), 60_000);
 
     const onPartyChange = (e: Event) => {
       const detail = (e as CustomEvent<{ slug?: string; config?: PartyConfig }>).detail;
       if (!detail?.slug || detail.slug === slug) {
-        setPartyConfig(detail?.config ?? getStoredPartyConfig(slug, nightState?.settings?.partyConfig));
+        setPartyConfig((prev) => {
+          const next = detail?.config ?? getStoredPartyConfig(slug);
+          return JSON.stringify(next) === JSON.stringify(prev) ? prev : next;
+        });
       }
     };
     const onPartyEvent = (e: Event) => {
@@ -191,6 +194,15 @@ export function PlayerScreen({ slug }: PlayerScreenProps) {
       window.removeEventListener("poneleplay:party-config-changed", onPartyChange);
       window.removeEventListener("poneleplay:party-event", onPartyEvent);
     };
+  }, [slug]);
+
+  // Apply server partyConfig updates from NightState purely in-memory (0 network calls)
+  useEffect(() => {
+    if (!nightState?.settings?.partyConfig) return;
+    const next = getStoredPartyConfig(slug, nightState.settings.partyConfig);
+    setPartyConfig((prev) =>
+      JSON.stringify(next) === JSON.stringify(prev) ? prev : next,
+    );
   }, [slug, nightState?.settings?.partyConfig]);
 
   useEffect(() => {

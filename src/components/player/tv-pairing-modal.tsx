@@ -1,10 +1,14 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import Image from "next/image";
 import QRCode from "qrcode";
 import { Check, Copy, KeyRound, Loader2, Monitor, RefreshCw, X } from "lucide-react";
-import { requestTvPairingCode, checkTvPairingStatus } from "@/lib/api/tv-pairing";
+import {
+  requestTvPairingCode,
+  checkTvPairingStatus,
+  TV_PAIRING_BROADCAST_CHANNEL,
+} from "@/lib/api/tv-pairing";
 
 interface TvPairingModalProps {
   isOpen: boolean;
@@ -27,13 +31,17 @@ export function TvPairingModal({
   const [manualToken, setManualToken] = useState("");
   const [activeTab, setActiveTab] = useState<"code" | "token">("code");
   const [copiedLink, setCopiedLink] = useState(false);
+  const onPairedRef = useRef(onPaired);
+  onPairedRef.current = onPaired;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   // Generate pairing code
   const fetchCode = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await requestTvPairingCode(slug, "TV Salón Principal");
+      const res = await requestTvPairingCode(slug, "TV SalÃ³n Principal");
       setCode(res.code);
 
       // QR link points directly to admin panel with the code prepopulated
@@ -46,7 +54,7 @@ export function TvPairingModal({
       });
       setQrUrl(qrData);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Error al generar código de vinculación");
+      setError(err instanceof Error ? err.message : "Error al generar cÃ³digo de vinculaciÃ³n");
     } finally {
       setLoading(false);
     }
@@ -62,27 +70,67 @@ export function TvPairingModal({
     }
   }, [isOpen, fetchCode]);
 
-  // Polling & Realtime check for code confirmation
+  // Polling, BroadcastChannel & Realtime check for code confirmation
   useEffect(() => {
     if (!isOpen || !code || isSuccess) return;
 
     let active = true;
+    let broadcastChannel: BroadcastChannel | null = null;
+    let notified = false;
 
-    // 1. Polling check every 2 seconds
-    const interval = setInterval(async () => {
+    const completePairing = (pairedToken: string) => {
+      if (!active || notified) return;
+      notified = true;
+      setIsSuccess(true);
+      onPairedRef.current(pairedToken);
+      setTimeout(() => {
+        onCloseRef.current();
+      }, 2500);
+    };
+
+    if (typeof BroadcastChannel !== "undefined") {
+      try {
+        broadcastChannel = new BroadcastChannel(TV_PAIRING_BROADCAST_CHANNEL);
+        broadcastChannel.onmessage = (ev: MessageEvent<{
+          type?: string;
+          code?: string;
+          slug?: string;
+          token?: string;
+        }>) => {
+          const p = ev.data;
+          if (
+            p?.type === "tv_paired" &&
+            p.token &&
+            p.code === code &&
+            (!p.slug || p.slug === slug)
+          ) {
+            completePairing(p.token);
+          }
+        };
+      } catch {
+        broadcastChannel = null;
+      }
+    }
+
+    // 1. Polling fallback with 15-min backoff (Realtime broadcast handles instant pairing)
+    let pollTimer: ReturnType<typeof setTimeout> | null = null;
+    const startedAt = Date.now();
+    const pollOnce = async () => {
+      if (!active || notified) return;
       try {
         const res = await checkTvPairingStatus(slug, code);
         if (active && res.ok && res.paired && res.token) {
-          setIsSuccess(true);
-          onPaired(res.token);
-          setTimeout(() => {
-            onClose();
-          }, 2500);
+          completePairing(res.token);
+          return;
         }
       } catch {
         // Continue polling
       }
-    }, 2000);
+      if (!active || notified) return;
+      const delayMs = Date.now() - startedAt < 15 * 60_000 ? 2000 : 15_000;
+      pollTimer = setTimeout(() => void pollOnce(), delayMs);
+    };
+    pollTimer = setTimeout(() => void pollOnce(), 2000);
 
     // 2. Realtime broadcast check
     let channel: import("@supabase/supabase-js").RealtimeChannel | null = null;
@@ -104,11 +152,7 @@ export function TvPairingModal({
           (msg: { payload?: { code?: string; token?: string } }) => {
             if (!active) return;
             if (msg.payload?.code === code && msg.payload?.token) {
-              setIsSuccess(true);
-              onPaired(msg.payload.token);
-              setTimeout(() => {
-                onClose();
-              }, 2500);
+              completePairing(msg.payload.token);
             }
           },
         )
@@ -117,7 +161,10 @@ export function TvPairingModal({
 
     return () => {
       active = false;
-      clearInterval(interval);
+      if (pollTimer) clearTimeout(pollTimer);
+      try {
+        broadcastChannel?.close();
+      } catch {}
       if (channel) {
         void import("@/lib/api/supabase/browser").then(({ createBrowserSupabase }) => {
           const supabase = createBrowserSupabase();
@@ -125,7 +172,7 @@ export function TvPairingModal({
         });
       }
     };
-  }, [isOpen, code, isSuccess, slug, onPaired, onClose]);
+  }, [isOpen, code, isSuccess, slug]);
 
   if (!isOpen) return null;
 
@@ -161,7 +208,7 @@ export function TvPairingModal({
                 Vincular Pantalla TV
               </h2>
               <p className="font-mono text-xs text-slate-400">
-                Sincronizá esta pantalla con el panel de control del bar
+                SincronizÃ¡ esta pantalla con el panel de control del bar
               </p>
             </div>
           </div>
@@ -187,7 +234,7 @@ export function TvPairingModal({
             }`}
           >
             <span className="material-symbols-outlined text-base">pin</span>
-            <span>Código de 6 Dígitos (Recomendado)</span>
+            <span>CÃ³digo de 6 DÃ­gitos (Recomendado)</span>
           </button>
           <button
             type="button"
@@ -210,9 +257,9 @@ export function TvPairingModal({
               <div className="size-16 rounded-full bg-emerald-500/20 border-2 border-emerald-400 flex items-center justify-center text-emerald-400 shadow-xl shadow-emerald-500/20">
                 <Check className="size-8" />
               </div>
-              <h3 className="text-lg font-bold text-white">¡TV Vinculada con Éxito!</h3>
+              <h3 className="text-lg font-bold text-white">Â¡TV Vinculada con Ã‰xito!</h3>
               <p className="text-xs text-slate-300 font-mono max-w-sm">
-                Esta pantalla ahora está conectada al canal host en vivo del bar.
+                Esta pantalla ahora estÃ¡ conectada al canal host en vivo del bar.
               </p>
             </div>
           ) : activeTab === "code" ? (
@@ -223,13 +270,13 @@ export function TvPairingModal({
               </div>
 
               <p className="text-xs text-slate-300 font-mono max-w-sm">
-                En el panel de control del bar, abrí «Pantallas TV» e ingresá este código PIN para autorizar esta pantalla:
+                En el panel de control del bar, abrÃ­ Â«Pantallas TVÂ» e ingresÃ¡ este cÃ³digo PIN para autorizar esta pantalla:
               </p>
 
               {loading ? (
                 <div className="py-12 flex flex-col items-center justify-center gap-3">
                   <Loader2 className="size-8 animate-spin text-indigo-400" />
-                  <span className="text-xs font-mono text-slate-400">Generando código seguro...</span>
+                  <span className="text-xs font-mono text-slate-400">Generando cÃ³digo seguro...</span>
                 </div>
               ) : code ? (
                 <div className="w-full flex flex-col items-center gap-6">
@@ -261,7 +308,7 @@ export function TvPairingModal({
                       <div className="text-left font-mono text-xs space-y-1">
                         <span className="text-cyan-400 font-bold block">Escanear para vincular</span>
                         <p className="text-[11px] text-slate-400 leading-snug">
-                          Abrí la cámara de tu celular para vincular esta TV sin tener que tipear el código.
+                          AbrÃ­ la cÃ¡mara de tu celular para vincular esta TV sin tener que tipear el cÃ³digo.
                         </p>
                       </div>
                     </div>
@@ -269,7 +316,7 @@ export function TvPairingModal({
 
                   <div className="flex items-center gap-2 text-xs font-mono text-slate-400">
                     <span className="size-2 rounded-full bg-cyan-400 animate-ping inline-block" />
-                    <span>Esperando confirmación del administrador...</span>
+                    <span>Esperando confirmaciÃ³n del administrador...</span>
                     <button
                       type="button"
                       onClick={() => void fetchCode()}
@@ -287,13 +334,13 @@ export function TvPairingModal({
           ) : (
             <form onSubmit={handleManualTokenSubmit} className="space-y-4">
               <p className="text-xs text-slate-300 font-mono">
-                Si generaste un token de acceso permanente desde el panel del bar, pegalo a continuación:
+                Si generaste un token de acceso permanente desde el panel del bar, pegalo a continuaciÃ³n:
               </p>
               <input
                 type="text"
                 value={manualToken}
                 onChange={(e) => setManualToken(e.target.value)}
-                placeholder="Pegá el token de dispositivo..."
+                placeholder="PegÃ¡ el token de dispositivo..."
                 className="w-full rounded-xl border border-[#232b42] bg-[#0a0e17] px-4 py-3 font-mono text-xs text-white placeholder:text-slate-600 focus:border-indigo-400 focus:outline-none"
               />
               <button

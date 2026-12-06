@@ -39,6 +39,7 @@ import {
   castSkipTrackVote,
   fetchServerPartyConfig,
   getStoredPartyConfig,
+  invalidateClientPartyConfigCache,
   type PartyDuelState,
 } from "@/lib/api/party-control";
 import { OfflineBanner } from "./parts/offline-banner";
@@ -74,7 +75,10 @@ const GUEST_LAST_TURBO_KEY_PREFIX = "poneleplay.lastTurboVote.";
 export function ClientNight({ slug }: { slug: string }) {
   const { isInstallable, isInstalled, promptInstall } = usePwa();
   const source = useMemo(() => createNightStateSource(slug), [slug]);
-  const { state, loading, offline, refresh } = useNightState(source);
+  const { state, loading, offline, refresh } = useNightState(source, {
+    pollMs: 25_000,
+    connectedPollMs: 120_000,
+  });
 
   const [tab, setTab] = useState<TabId>("vivo");
   const [pendingVotes, setPendingVotes] = useState<Set<string>>(() => new Set());
@@ -98,10 +102,12 @@ export function ClientNight({ slug }: { slug: string }) {
 
   const isParty = partyConfig.venueType === "party";
 
-  // Sync PartyConfig, guestName, and local vote quota
+  // Sync PartyConfig, guestName, and local vote quota once per mount/slug change
   useEffect(() => {
-    setPartyConfig(getStoredPartyConfig(slug, state?.settings?.partyConfig));
+    let active = true;
+    setPartyConfig(getStoredPartyConfig(slug));
     void fetchServerPartyConfig(slug).then(({ partyConfig: serverCfg }) => {
+      if (!active) return;
       setPartyConfig(serverCfg);
       setActiveSkipVote(serverCfg.activeSkipVote ?? null);
       if (serverCfg.activeDuel) {
@@ -124,7 +130,10 @@ export function ClientNight({ slug }: { slug: string }) {
     const onPartyChange = (e: Event) => {
       const detail = (e as CustomEvent<{ slug?: string; config?: PartyConfig }>).detail;
       if (!detail?.slug || detail.slug === slug) {
-        setPartyConfig(detail?.config ?? getStoredPartyConfig(slug, state?.settings?.partyConfig));
+        setPartyConfig((prev) => {
+          const next = detail?.config ?? getStoredPartyConfig(slug);
+          return JSON.stringify(next) === JSON.stringify(prev) ? prev : next;
+        });
       }
     };
 
@@ -157,10 +166,20 @@ export function ClientNight({ slug }: { slug: string }) {
     window.addEventListener("poneleplay:party-event", onPartyEvent);
 
     return () => {
+      active = false;
       window.removeEventListener("poneleplay:party-config-changed", onPartyChange);
       window.removeEventListener("poneleplay:party-votes-reloaded", onVotesReloaded);
       window.removeEventListener("poneleplay:party-event", onPartyEvent);
     };
+  }, [slug]);
+
+  // Apply server partyConfig updates from NightState purely in-memory (0 network calls)
+  useEffect(() => {
+    if (!state?.settings?.partyConfig) return;
+    const next = getStoredPartyConfig(slug, state.settings.partyConfig);
+    setPartyConfig((prev) =>
+      JSON.stringify(next) === JSON.stringify(prev) ? prev : next,
+    );
   }, [slug, state?.settings?.partyConfig]);
 
   // Listen to Realtime party_event broadcasts from Cabina / Sync Room
@@ -170,6 +189,7 @@ export function ClientNight({ slug }: { slug: string }) {
     const handlePartyPayload = (p: Record<string, unknown>) => {
       if (!active || !p) return;
       if (p.type === "party_config_updated" && p.partyConfig) {
+        invalidateClientPartyConfigCache(slug);
         setPartyConfig(p.partyConfig as PartyConfig);
       } else if (p.type === "party_votes_reloaded") {
         setGuestVotesUsed(0);
@@ -183,9 +203,11 @@ export function ClientNight({ slug }: { slug: string }) {
           tone: "ok",
         });
       } else if (p.type === "party_duel_start" && p.duel) {
+        invalidateClientPartyConfigCache(slug);
         setActiveDuel(p.duel as PartyDuelState);
         setDuelVotedChoice(null);
       } else if (p.type === "party_skip_vote_updated") {
+        invalidateClientPartyConfigCache(slug);
         if (p.skipped || !p.activeSkipVote) {
           setActiveSkipVote(null);
           setVotedSkipTrackId(null);
@@ -193,6 +215,7 @@ export function ClientNight({ slug }: { slug: string }) {
           setActiveSkipVote(p.activeSkipVote as PartySkipVoteState);
         }
       } else if (p.type === "party_skip_vote_passed") {
+        invalidateClientPartyConfigCache(slug);
         setActiveSkipVote(null);
         setVotedSkipTrackId(null);
         setToast({

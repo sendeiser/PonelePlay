@@ -127,7 +127,12 @@ export function getStoredPartyConfig(
 export function saveStoredPartyConfig(slug: string, config: PartyConfig): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(`${STORAGE_PREFIX}${slug}`, JSON.stringify(config));
+    const key = `${STORAGE_PREFIX}${slug}`;
+    const nextJson = JSON.stringify(config);
+    if (window.localStorage.getItem(key) === nextJson) {
+      return;
+    }
+    window.localStorage.setItem(key, nextJson);
     window.dispatchEvent(
       new CustomEvent("poneleplay:party-config-changed", {
         detail: { slug, config },
@@ -205,38 +210,94 @@ async function broadcastPartyEvent(
   }
 }
 
+export interface ServerPartyConfigResult {
+  partyConfig: PartyConfig;
+  itemMeta: Record<
+    string,
+    {
+      guestName?: string | null;
+      dedication?: string | null;
+      isKaraoke?: boolean;
+      isGuestProposal?: boolean;
+    }
+  >;
+}
+
+const PARTY_CONFIG_CLIENT_TTL_MS = 8_000;
+const partyConfigInFlight = new Map<string, Promise<ServerPartyConfigResult>>();
+const partyConfigClientCache = new Map<
+  string,
+  { data: ServerPartyConfigResult; fetchedAt: number }
+>();
+
+export function invalidateClientPartyConfigCache(slug?: string): void {
+  if (slug) {
+    partyConfigClientCache.delete(slug);
+    partyConfigInFlight.delete(slug);
+  } else {
+    partyConfigClientCache.clear();
+    partyConfigInFlight.clear();
+  }
+}
+
 export async function fetchServerPartyConfig(
   slug: string,
-): Promise<{
-  partyConfig: PartyConfig;
-  itemMeta: Record<string, { guestName?: string | null; dedication?: string | null; isKaraoke?: boolean }>;
-}> {
+  options?: { force?: boolean; silent?: boolean },
+): Promise<ServerPartyConfigResult> {
   const fallback = getStoredPartyConfig(slug);
-  try {
-    const res = await fetch(`/api/party/config?slug=${encodeURIComponent(slug)}`, {
-      cache: "no-store",
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (data?.ok && data?.partyConfig) {
-        const merged = normalizePartyConfigPatch(data.partyConfig, fallback);
-        saveStoredPartyConfig(slug, merged);
-        return {
-          partyConfig: merged,
-          itemMeta: data.itemMeta || {},
-        };
-      }
+
+  if (!options?.force) {
+    const cached = partyConfigClientCache.get(slug);
+    if (cached && Date.now() - cached.fetchedAt < PARTY_CONFIG_CLIENT_TTL_MS) {
+      return cached.data;
     }
-  } catch {
-    // Non-blocking fallback
+    const existing = partyConfigInFlight.get(slug);
+    if (existing) {
+      return existing;
+    }
   }
-  return { partyConfig: fallback, itemMeta: {} };
+
+  const requestPromise: Promise<ServerPartyConfigResult> = (async () => {
+    try {
+      const res = await fetch(`/api/party/config?slug=${encodeURIComponent(slug)}`, {
+        cache: "no-store",
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.ok && data?.partyConfig) {
+          const merged = normalizePartyConfigPatch(data.partyConfig, fallback);
+          const result: ServerPartyConfigResult = {
+            partyConfig: merged,
+            itemMeta: data.itemMeta || {},
+          };
+          partyConfigClientCache.set(slug, { data: result, fetchedAt: Date.now() });
+          if (!options?.silent) {
+            saveStoredPartyConfig(slug, merged);
+          }
+          return result;
+        }
+      }
+    } catch {
+      // Non-blocking fallback
+    }
+    return { partyConfig: fallback, itemMeta: {} };
+  })();
+
+  partyConfigInFlight.set(slug, requestPromise);
+  try {
+    return await requestPromise;
+  } finally {
+    if (partyConfigInFlight.get(slug) === requestPromise) {
+      partyConfigInFlight.delete(slug);
+    }
+  }
 }
 
 export async function updatePartyConfig(
   slug: string,
   patch: Partial<PartyConfig>,
 ): Promise<PartyConfig> {
+  invalidateClientPartyConfigCache(slug);
   const current = getStoredPartyConfig(slug);
   // Lock Party Mode: once a venue is in party mode, it cannot switch to bar mode
   const safePatch: Partial<PartyConfig> = {
@@ -295,6 +356,7 @@ export async function resetPartyGuestVotes(
   slug: string,
   votesPerGuest: number = 0,
 ): Promise<{ ok: boolean; creditsResetTo: number }> {
+  invalidateClientPartyConfigCache(slug);
   const creditsResetTo = votesPerGuest > 0 ? votesPerGuest : 99999;
 
   void broadcastPartyEvent(slug, "party_votes_reloaded", {
@@ -325,6 +387,7 @@ export async function castPartyVote(
   slug: string,
   queueItemId: string,
 ): Promise<{ ok: boolean; itemId?: string; voteCount?: number; error?: string }> {
+  invalidateClientPartyConfigCache(slug);
   try {
     const res = await fetch("/api/party/vote", {
       method: "POST",
@@ -376,6 +439,7 @@ export async function castPartyTurboVote(
   slug: string,
   queueItemId: string,
 ): Promise<{ itemId: string; voteCount: number }> {
+  invalidateClientPartyConfigCache(slug);
   // 1. Primary path: /api/party/vote with isTurbo: true (bypasses credit check & uses Service Role)
   try {
     const res = await fetch("/api/party/vote", {
@@ -434,6 +498,7 @@ export async function triggerPartyDuel(
   trackB: QueueItemView,
   durationSeconds: number = 30,
 ): Promise<PartyDuelState> {
+  invalidateClientPartyConfigCache(slug);
   const duel: PartyDuelState = {
     duelId: `duel-${Date.now()}`,
     trackA,
@@ -478,6 +543,7 @@ export async function castPartyDuelVote(
   choice: "A" | "B",
   trackId: string,
 ): Promise<void> {
+  invalidateClientPartyConfigCache(slug);
   void broadcastPartyEvent(slug, "party_duel_vote", {
     duelId,
     choice,
@@ -503,6 +569,7 @@ export async function triggerPartyRoulette(
   candidates: QueueItemView[],
   winner: QueueItemView,
 ): Promise<PartyRouletteState> {
+  invalidateClientPartyConfigCache(slug);
   const roulette: PartyRouletteState = {
     rouletteId: `roulette-${Date.now()}`,
     candidates: candidates.slice(0, 8),
@@ -561,6 +628,7 @@ export async function castSkipTrackVote(
   activeSkipVote?: PartySkipVoteState | null;
   error?: string;
 }> {
+  invalidateClientPartyConfigCache(slug);
   const params =
     typeof paramsOrTrackId === "string"
       ? {

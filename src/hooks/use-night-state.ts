@@ -21,7 +21,7 @@ export function useNightState(
   options?: UseNightStateOptions,
 ) {
   const pollMs = options?.pollMs ?? 15_000;
-  const connectedPollMs = options?.connectedPollMs ?? Math.max(pollMs, 45_000);
+  const connectedPollMs = options?.connectedPollMs ?? Math.max(pollMs, 120_000);
   const debounceMs = options?.debounceMs ?? 350;
 
   const [state, setState] = useState<NightState | null>(null);
@@ -65,11 +65,6 @@ export function useNightState(
       setPushConnected(connected);
     });
 
-    const effectivePollMs = pushConnected ? connectedPollMs : pollMs;
-    const interval = setInterval(() => {
-      void doFetch();
-    }, effectivePollMs);
-
     const onQueueUpdated = () => {
       void doFetch();
     };
@@ -80,7 +75,6 @@ export function useNightState(
     return () => {
       unsub();
       unsubTransport?.();
-      clearInterval(interval);
       if (typeof window !== "undefined") {
         window.removeEventListener("poneleplay:queue-updated", onQueueUpdated);
       }
@@ -88,7 +82,17 @@ export function useNightState(
         clearTimeout(debounceTimerRef.current);
       }
     };
-  }, [connectedPollMs, doFetch, debouncedFetch, pollMs, pushConnected, source]);
+  }, [doFetch, debouncedFetch, source]);
+
+  const effectivePollMs = pushConnected ? connectedPollMs : pollMs;
+  useEffect(() => {
+    const interval = setInterval(() => {
+      void doFetch();
+    }, effectivePollMs);
+    return () => {
+      clearInterval(interval);
+    };
+  }, [doFetch, effectivePollMs]);
 
   const refresh = useCallback(async () => {
     await doFetch();
