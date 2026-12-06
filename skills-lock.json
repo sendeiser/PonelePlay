@@ -1,6 +1,16 @@
 {
   "version": 1,
   "skills": {
+    "animate-expo": {
+      "source": "emilkowalski/skills",
+      "sourceType": "github",
+      "computedHash": "522a8713031c5ac8a34f4817f6acc3ca19000fe0dc1fc7204697b7d25e23c2aa"
+    },
+    "apple-design": {
+      "source": "emilkowalski/skills",
+      "sourceType": "github",
+      "computedHash": "83f1764a12784daa0d3982341f549974fb49e13f102f6f18e23241cd925251af"
+    },
     "impeccable": {
       "source": "pbakaus/impeccable",
       "sourceType": "github",
