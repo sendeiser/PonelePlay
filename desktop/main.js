@@ -24,6 +24,10 @@ const FALLBACK_TRAY_ICON_DATA_URL =
 function bootDesktopShell() {
   const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, session } = require("electron");
 
+  if (app.commandLine && typeof app.commandLine.appendSwitch === "function") {
+    app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
+  }
+
   let mainWindow = null;
   let tray = null;
   let serverChild = null;
@@ -78,7 +82,16 @@ function bootDesktopShell() {
       });
 
       win.webContents.setWindowOpenHandler(({ url: targetUrl }) =>
-        isBlockedCloudUrl(targetUrl) ? { action: "deny" } : { action: "allow" },
+        isBlockedCloudUrl(targetUrl)
+          ? { action: "deny" }
+          : {
+              action: "allow",
+              overrideBrowserWindowOptions: {
+                webPreferences: {
+                  backgroundThrottling: false,
+                },
+              },
+            },
       );
 
       win.on("close", onClose);

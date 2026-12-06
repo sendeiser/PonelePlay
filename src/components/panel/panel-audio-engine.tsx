@@ -130,6 +130,8 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
     const lastHandledTrackKeyRef = useRef<string>(currentTrackKey);
     const trackEndFiredKeyRef = useRef<string>("");
     const nearEndSinceMsRef = useRef<number>(0);
+    const nearEndLastTimeRef = useRef<number>(-1);
+    const pendingVideoIdRef = useRef<string>("");
 
     const canAcceptTrackEnd = useCallback((currSec: number, durSec: number): boolean => {
       const sinceLoad = Date.now() - trackLoadedAtRef.current;
@@ -155,6 +157,7 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
       seekLockUntilRef.current = 0;
       trackEndFiredKeyRef.current = "";
       nearEndSinceMsRef.current = 0;
+      nearEndLastTimeRef.current = -1;
     }, [currentTrackKey]);
 
     // Capture YouTube postMessage events and widget IDs
@@ -372,6 +375,7 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
         }
         ytInitializedRef.current = false;
         currentVideoIdRef.current = "";
+        pendingVideoIdRef.current = "";
         if (containerRef.current) {
           containerRef.current.innerHTML = "";
         }
@@ -382,6 +386,7 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
           seekLockUntilRef.current = 0;
           trackEndFiredKeyRef.current = "";
           nearEndSinceMsRef.current = 0;
+          nearEndLastTimeRef.current = -1;
         }
         return;
       }
@@ -393,8 +398,14 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
 
       let isMounted = true;
 
+      if (playerRef.current && !ytInitializedRef.current) {
+        pendingVideoIdRef.current = videoId;
+        return;
+      }
+
       // If YouTube player already initialized, load next video
       if (playerRef.current && ytInitializedRef.current) {
+        pendingVideoIdRef.current = "";
         if (currentVideoIdRef.current === videoId) {
           return;
         }
@@ -499,6 +510,33 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
             events: {
               onReady: (ev) => {
                 ytInitializedRef.current = true;
+                const queuedVideoId = pendingVideoIdRef.current;
+                if (queuedVideoId && queuedVideoId !== currentVideoIdRef.current) {
+                  pendingVideoIdRef.current = "";
+                  currentVideoIdRef.current = queuedVideoId;
+                  trackLoadedAtRef.current = Date.now();
+                  lastReportedTimeRef.current = 0;
+                  nearEndSinceMsRef.current = 0;
+                  nearEndLastTimeRef.current = -1;
+                  try {
+                    if (isMutedRef.current || volumeRef.current === 0) {
+                      ev.target.mute();
+                      ev.target.setVolume(0);
+                    } else {
+                      ev.target.unMute();
+                      ev.target.setVolume(volumeRef.current);
+                    }
+                    ev.target.loadVideoById({ videoId: queuedVideoId, startSeconds: 0 });
+                    if (isPausedRef.current) {
+                      ev.target.pauseVideo();
+                    }
+                  } catch {
+                    setIsBlockedState(true);
+                    onAudioBlockedChangeRef.current?.(true);
+                  }
+                  return;
+                }
+                pendingVideoIdRef.current = "";
                 try {
                   ev.target.setVolume(isMutedRef.current ? 0 : volumeRef.current);
                   if (isMutedRef.current) {
@@ -549,30 +587,38 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
                 }
                 // event.data === 0 is YT.PlayerState.ENDED
                 // Ignore spurious ENDED events right after loading a track unless near real end after seek
-                if (
-                  event.data === 0 &&
-                  canAcceptTrackEnd(
-                    lastReportedTimeRef.current,
-                    currentTrackRef.current?.durationSeconds ?? 0,
-                  )
-                ) {
-                  let matchesActiveVideo = true;
+                if (event.data === 0) {
+                  let liveTime = lastReportedTimeRef.current;
+                  let liveDuration = currentTrackRef.current?.durationSeconds ?? 0;
                   try {
-                    const vd = (
-                      playerRef.current as unknown as {
-                        getVideoData?: () => { video_id?: string };
-                      } | null
-                    )?.getVideoData?.();
-                    if (
-                      vd?.video_id &&
-                      currentVideoIdRef.current &&
-                      vd.video_id !== currentVideoIdRef.current
-                    ) {
-                      matchesActiveVideo = false;
+                    const t = playerRef.current?.getCurrentTime?.();
+                    if (typeof t === "number" && !Number.isNaN(t) && t >= 0) {
+                      liveTime = Math.round(t * 1000) / 1000;
+                    }
+                    const d = Math.floor(playerRef.current?.getDuration?.() || 0);
+                    if (d > 0) {
+                      liveDuration = d;
                     }
                   } catch {}
-                  if (matchesActiveVideo) {
-                    fireTrackEndedOnce();
+                  if (canAcceptTrackEnd(liveTime, liveDuration)) {
+                    let matchesActiveVideo = true;
+                    try {
+                      const vd = (
+                        playerRef.current as unknown as {
+                          getVideoData?: () => { video_id?: string };
+                        } | null
+                      )?.getVideoData?.();
+                      if (
+                        vd?.video_id &&
+                        currentVideoIdRef.current &&
+                        vd.video_id !== currentVideoIdRef.current
+                      ) {
+                        matchesActiveVideo = false;
+                      }
+                    } catch {}
+                    if (matchesActiveVideo) {
+                      fireTrackEndedOnce();
+                    }
                   }
                 }
               },
@@ -588,15 +634,13 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
                 ) {
                   const erroredVideoId = currentVideoIdRef.current;
                   if (errorSkipTimerRef.current) clearTimeout(errorSkipTimerRef.current);
+                  const delayMs = Math.max(800, 2200 - (Date.now() - trackLoadedAtRef.current));
                   errorSkipTimerRef.current = setTimeout(() => {
                     errorSkipTimerRef.current = null;
-                    if (
-                      currentVideoIdRef.current === erroredVideoId &&
-                      Date.now() - trackLoadedAtRef.current > 2000
-                    ) {
+                    if (currentVideoIdRef.current === erroredVideoId) {
                       fireTrackEndedOnce();
                     }
-                  }, 800);
+                  }, delayMs);
                 }
               },
             },
@@ -760,18 +804,28 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
             if (currentTime >= duration + 0.5 && now - trackLoadedAtRef.current > 4000) {
               fireTrackEndedOnce();
             }
-          } else if (currentTime >= duration - 0.35) {
-            if (nearEndSinceMsRef.current === 0) {
-              nearEndSinceMsRef.current = now;
+          } else if (currentTime >= duration - 1.0) {
+            const isAtTerminalEnd = currentTime >= duration - 0.35;
+            const hasStalledNearEnd =
+              nearEndLastTimeRef.current >= 0 &&
+              Math.abs(currentTime - nearEndLastTimeRef.current) < 0.05;
+            nearEndLastTimeRef.current = currentTime;
+            if (isAtTerminalEnd || hasStalledNearEnd) {
+              if (nearEndSinceMsRef.current === 0) {
+                nearEndSinceMsRef.current = now;
+              }
+              if (
+                (now - nearEndSinceMsRef.current >= 1800 || currentTime >= duration + 1.0) &&
+                canAcceptTrackEnd(currentTime, duration)
+              ) {
+                fireTrackEndedOnce();
+              }
+            } else {
+              nearEndSinceMsRef.current = 0;
             }
-            if (
-              (now - nearEndSinceMsRef.current >= 1800 || currentTime >= duration + 1.5) &&
-              canAcceptTrackEnd(currentTime, duration)
-            ) {
-              fireTrackEndedOnce();
-            }
-          } else if (currentTime < duration - 0.6) {
+          } else if (currentTime < duration - 1.2) {
             nearEndSinceMsRef.current = 0;
+            nearEndLastTimeRef.current = -1;
           }
         }
       }, 120);
@@ -947,6 +1001,7 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
         seekStartedAtRef.current = now;
         seekLockUntilRef.current = now + 700;
         nearEndSinceMsRef.current = 0;
+        nearEndLastTimeRef.current = -1;
         startHoldUntilRef.current = 0;
         if (startHoldTimerRef.current) {
           clearTimeout(startHoldTimerRef.current);

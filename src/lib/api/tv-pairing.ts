@@ -1,6 +1,8 @@
 import { createBrowserSupabase } from "./supabase/browser";
 import { findActiveSyncClient } from "@/lib/sync/client";
 
+export const TV_PAIRING_BROADCAST_CHANNEL = "poneleplay-tv-pair";
+
 export interface TvPairingCodeResponse {
   ok: boolean;
   code: string;
@@ -208,6 +210,24 @@ export async function confirmTvPairingCode(
     if (!confirmed) {
       throw new Error(apiErrorMsg || "Código inválido o vencido");
     }
+  }
+
+  // Broadcast to same-device tabs/windows via BroadcastChannel and to remote TVs via Realtime
+  try {
+    if (typeof BroadcastChannel !== "undefined") {
+      const bc = new BroadcastChannel(TV_PAIRING_BROADCAST_CHANNEL);
+      bc.postMessage({
+        type: "tv_paired",
+        code,
+        slug,
+        token: confirmed.token,
+        deviceId: confirmed.deviceId,
+        name: confirmed.name,
+      });
+      bc.close();
+    }
+  } catch {
+    // Non-blocking fallback
   }
 
   // Broadcast to TV in realtime

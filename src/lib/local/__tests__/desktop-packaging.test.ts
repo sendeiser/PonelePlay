@@ -149,6 +149,8 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
       expect(source).toContain("will-navigate");
       expect(source).toContain("setWindowOpenHandler");
       expect(source).toContain("backgroundThrottling: false");
+      expect(source).toContain("autoplay-policy");
+      expect(source).toContain("no-user-gesture-required");
       expect(combinedSource).toContain("onBeforeSendHeaders");
       expect(combinedSource).toContain("Modo Bandeja (Ocultar UI — máx. ahorro RAM)");
       expect(combinedSource).toContain("Abrir PonelePlay");
@@ -191,16 +193,31 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
       let registeredHandler:
         | ((details: { url: string }, cb: (res: { cancel: boolean }) => void) => void)
         | null = null;
+      let registeredHeaderHandler:
+        | ((
+            details: { url: string; requestHeaders?: Record<string, string> },
+            cb: (res: { requestHeaders: Record<string, string> }) => void,
+          ) => void)
+        | null = null;
       const fakeSession = {
         webRequest: {
           onBeforeRequest(handler: (details: { url: string }, cb: (res: { cancel: boolean }) => void) => void) {
             registeredHandler = handler;
+          },
+          onBeforeSendHeaders(
+            handler: (
+              details: { url: string; requestHeaders?: Record<string, string> },
+              cb: (res: { requestHeaders: Record<string, string> }) => void,
+            ) => void,
+          ) {
+            registeredHeaderHandler = handler;
           },
         },
       };
 
       expect(mainModule.installLocalOnlyNetworkGuard(fakeSession)).toBe(true);
       expect(registeredHandler).not.toBeNull();
+      expect(registeredHeaderHandler).not.toBeNull();
 
       let blockedRes: { cancel: boolean } | null = null;
       registeredHandler!(
@@ -219,6 +236,62 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
         },
       );
       expect(allowedRes).toEqual({ cancel: false });
+
+      const headerCases: Array<{
+        url: string;
+        input: Record<string, string>;
+        expectedReferer?: string;
+        expectedUa?: string;
+      }> = [
+        {
+          url: "https://www.youtube.com/embed/4BXIuQWhrZ8?autoplay=1",
+          input: {
+            referer: "http://127.0.0.1:3000/panel/revlov",
+            "User-Agent": "Mozilla/5.0 Chrome/144.0.0.0 Electron/35.0.0 poneleplay-desktop/0.1.0 Safari/537.36",
+          },
+          expectedReferer: "http://localhost:3000/",
+          expectedUa: "Mozilla/5.0 Chrome/144.0.0.0 Safari/537.36",
+        },
+        {
+          url: "https://www.youtube-nocookie.com/embed/EochZ-iyrqQ",
+          input: {
+            Referer: "http://192.168.18.2:3000/player/revlov",
+          },
+          expectedReferer: "http://localhost:3000/",
+        },
+        {
+          url: "https://www.youtube.com/iframe_api",
+          input: {},
+          expectedReferer: "http://localhost:3000/",
+        },
+        {
+          url: "http://127.0.0.1:3000/api/tv/revlov",
+          input: {
+            Referer: "http://127.0.0.1:3000/panel/revlov",
+            "User-Agent": "Electron/35.0.0",
+          },
+          expectedReferer: "http://127.0.0.1:3000/panel/revlov",
+          expectedUa: "Electron/35.0.0",
+        },
+      ];
+
+      for (const tc of headerCases) {
+        let outHeaders: Record<string, string> | null = null;
+        registeredHeaderHandler!(
+          { url: tc.url, requestHeaders: tc.input },
+          (res) => {
+            outHeaders = res.requestHeaders;
+          },
+        );
+        expect(outHeaders).not.toBeNull();
+        expect(outHeaders!.Referer).toBe(tc.expectedReferer);
+        if (tc.url.includes("youtube")) {
+          expect(outHeaders!.referer).toBeUndefined();
+        }
+        if (tc.expectedUa !== undefined) {
+          expect(outHeaders!["User-Agent"]).toBe(tc.expectedUa);
+        }
+      }
     });
 
     it("can be required in Node without Electron and builds deterministic server spawn env/args", () => {

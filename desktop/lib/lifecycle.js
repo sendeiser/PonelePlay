@@ -55,6 +55,55 @@ function isBlockedCloudUrl(urlString) {
   );
 }
 
+function isPrivateOrLoopbackIpHost(hostname) {
+  const clean = String(hostname || "").toLowerCase().replace(/\.+$/, "");
+  if (!clean) return false;
+  if (clean === "127.0.0.1" || clean === "::1" || clean === "[::1]") {
+    return true;
+  }
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(clean);
+  if (!match) return false;
+  const a = Number(match[1]);
+  const b = Number(match[2]);
+  if (a === 10) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 169 && b === 254) return true;
+  return false;
+}
+
+/**
+ * Rewrites numeric loopback (`127.0.0.1`, `[::1]`) or private LAN IP referers to `localhost`
+ * so YouTube's embed player does not reject local desktop requests with Error 150.
+ */
+function normalizeYoutubeReferer(refererHeader) {
+  if (typeof refererHeader !== "string" || !refererHeader.trim()) {
+    return "http://localhost:3000/";
+  }
+  let parsed;
+  try {
+    parsed = new URL(refererHeader.trim());
+  } catch {
+    return refererHeader;
+  }
+  if (isPrivateOrLoopbackIpHost(parsed.hostname)) {
+    return `http://localhost${parsed.port ? `:${parsed.port}` : ""}/`;
+  }
+  return refererHeader;
+}
+
+/**
+ * Strips Electron/desktop shell tokens from User-Agent headers sent to YouTube embeds.
+ */
+function sanitizeYoutubeUserAgent(userAgent) {
+  if (typeof userAgent !== "string") return "";
+  return userAgent
+    .replace(/\s*Electron\/\S+/gi, "")
+    .replace(/\s*poneleplay-desktop\/\S+/gi, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
 function isYoutubeEmbedRequestUrl(urlString) {
   if (typeof urlString !== "string" || !urlString.trim()) {
     return false;
@@ -89,9 +138,16 @@ function installLocalOnlyNetworkGuard(targetSession) {
     targetSession.webRequest.onBeforeSendHeaders((details, callback) => {
       const headers = details?.requestHeaders ? { ...details.requestHeaders } : {};
       if (isYoutubeEmbedRequestUrl(details?.url)) {
-        const hasReferer = Object.keys(headers).some((k) => k.toLowerCase() === "referer");
-        if (!hasReferer) {
-          headers.Referer = "http://127.0.0.1/";
+        const refererKeys = Object.keys(headers).filter((k) => k.toLowerCase() === "referer");
+        const existingReferer = refererKeys.length > 0 ? headers[refererKeys[0]] : "";
+        for (const key of refererKeys) {
+          delete headers[key];
+        }
+        headers.Referer = normalizeYoutubeReferer(existingReferer);
+
+        const uaKey = Object.keys(headers).find((k) => k.toLowerCase() === "user-agent");
+        if (uaKey && /(?:Electron|poneleplay-desktop)\//i.test(String(headers[uaKey] || ""))) {
+          headers[uaKey] = sanitizeYoutubeUserAgent(headers[uaKey]);
         }
       }
       callback({ requestHeaders: headers });
@@ -556,6 +612,8 @@ module.exports = {
   BLOCKED_CLOUD_HOSTS,
   STRIPPED_CLOUD_ENV_VARS,
   isBlockedCloudUrl,
+  normalizeYoutubeReferer,
+  sanitizeYoutubeUserAgent,
   installLocalOnlyNetworkGuard,
   needsExperimentalSqliteFlag,
   buildLocalServerEnv,
