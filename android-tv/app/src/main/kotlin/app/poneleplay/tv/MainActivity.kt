@@ -468,7 +468,7 @@ fun NativeTvApp(
                 ?: "wss://poneleplay-sync.martinsgons709.workers.dev"
         )
     }
-    var cachedLanPort by remember { mutableStateOf(prefs.getInt("lan_hub_port", 4321).takeIf { it > 0 } ?: 4321) }
+    var cachedLanPort by remember { mutableStateOf(prefs.getInt("lan_hub_port", 3000).takeIf { it > 0 } ?: 3000) }
     var syncStatus by remember { mutableStateOf(SyncStatusState()) }
     var liveAnchor by remember { mutableStateOf<SyncAnchorData?>(null) }
     var isScanningLan by remember { mutableStateOf(false) }
@@ -768,20 +768,52 @@ fun NativeTvApp(
 
     LaunchedEffect(lanDiscovery) {
         lanDiscovery.start()
-        // Zero-config background subnet fallback if mDNS and cloud lanEndpoints haven't paired LAN yet
+        // Immediately probe saved/manual LAN hosts first, then fall back to full /24 subnet scan
         val autoScanJob = launch {
-            delay(1800L)
-            if (discoveredLanHub == null && manualLanHost.isBlank()) {
+            val startupPriority = buildList {
+                if (manualLanHost.isNotBlank()) add(manualLanHost)
+                if (savedAutoLanHost.isNotBlank()) add(savedAutoLanHost)
+            }
+            if (discoveredLanHub == null && startupPriority.isNotEmpty()) {
+                val quickFound = withContext(Dispatchers.IO) {
+                    val ports = buildSubnetFallbackPorts(cachedLanPort, listOf(3000, 3001, 3002, 4321))
+                    var match: DiscoveredLanHub? = null
+                    for (rawHost in startupPriority) {
+                        val parsed = SyncClockEstimator.normalizeLanHostAndPort(rawHost, 3000) ?: continue
+                        val candidatePorts = buildList {
+                            add(parsed.second)
+                            ports.forEach { if (it != parsed.second) add(it) }
+                        }
+                        for (p in candidatePorts) {
+                            match = lanDiscovery.probeLanHost(parsed.first, p, 600)
+                            if (match != null) break
+                        }
+                        if (match != null) break
+                    }
+                    match
+                }
+                if (quickFound != null) {
+                    discoveredLanHub = quickFound
+                    val label = "${quickFound.host}:${quickFound.port}"
+                    savedAutoLanHost = label
+                    prefs.edit().putString("last_auto_lan_host", label).apply()
+                }
+            }
+
+            delay(1200L)
+            if (discoveredLanHub == null) {
                 val priority = buildList {
+                    if (manualLanHost.isNotBlank()) add(manualLanHost)
                     if (savedAutoLanHost.isNotBlank()) add(savedAutoLanHost)
                     addAll(syncStatus.cloudDiscoveredLanHosts)
                 }
                 val found = lanDiscovery.scanLocalSubnetForLanHub(
                     priorityHosts = priority,
-                    port = cachedLanPort,
-                    fallbackPorts = buildSubnetFallbackPorts(cachedLanPort)
+                    port = 3000,
+                    fallbackPorts = buildSubnetFallbackPorts(cachedLanPort, listOf(3000, 3001, 3002, 4321))
                 )
                 if (found != null) {
+                    discoveredLanHub = found
                     val label = "${found.host}:${found.port}"
                     savedAutoLanHost = label
                     prefs.edit().putString("last_auto_lan_host", label).apply()
@@ -1073,7 +1105,8 @@ fun NativeTvApp(
                         }
                         val found = lanDiscovery.scanLocalSubnetForLanHub(
                             priorityHosts = priority,
-                            port = cachedLanPort
+                            port = 3000,
+                            fallbackPorts = buildSubnetFallbackPorts(cachedLanPort, listOf(3000, 3001, 3002, 4321))
                         )
                         isScanningLan = false
                         if (found != null) {
@@ -1084,7 +1117,7 @@ fun NativeTvApp(
                             syncClient.forceReconnect()
                             lanScanStatusText = "✅ ¡Cabina encontrada en $label!"
                         } else {
-                            lanScanStatusText = "No se encontró el Hub LAN en el Wi-Fi. Ejecutá Iniciar-PonelePlay-LAN.bat en la PC Cabina."
+                            lanScanStatusText = "No se encontró PonelePlay Desktop en el Wi-Fi. Verificá que el Firewall de Windows permita PonelePlay y estén en la misma red."
                         }
                     }
                 }
@@ -1093,7 +1126,36 @@ fun NativeTvApp(
                 val cleanIp = rawIp.trim()
                 manualLanHost = cleanIp
                 prefs.edit().putString("lan_hub_host", cleanIp).apply()
-                lanScanStatusText = null
+                if (cleanIp.isBlank()) {
+                    lanScanStatusText = null
+                } else {
+                    lanScanStatusText = "Probando conexión con $cleanIp..."
+                    coroutineScope.launch {
+                        val found = withContext(Dispatchers.IO) {
+                            val parsed = SyncClockEstimator.normalizeLanHostAndPort(cleanIp, 3000) ?: return@withContext null
+                            val ports = buildList {
+                                add(parsed.second)
+                                buildSubnetFallbackPorts(3000).forEach { if (it != parsed.second) add(it) }
+                            }
+                            var match: DiscoveredLanHub? = null
+                            for (p in ports) {
+                                match = lanDiscovery.probeLanHost(parsed.first, p, 700)
+                                if (match != null) break
+                            }
+                            match
+                        }
+                        if (found != null) {
+                            val label = "${found.host}:${found.port}"
+                            discoveredLanHub = found
+                            savedAutoLanHost = label
+                            prefs.edit().putString("last_auto_lan_host", label).apply()
+                            syncClient.forceReconnect()
+                            lanScanStatusText = "✅ ¡Cabina conectada en $label!"
+                        } else {
+                            lanScanStatusText = "⚠️ No respondió PonelePlay en $cleanIp (verificá el Firewall de Windows y que estén en el mismo Wi-Fi)."
+                        }
+                    }
+                }
             },
             onForceReconnectSync = {
                 syncClient.forceReconnect()

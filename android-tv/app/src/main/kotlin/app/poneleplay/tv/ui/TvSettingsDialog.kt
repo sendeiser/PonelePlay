@@ -256,7 +256,7 @@ fun TvSettingsDialog(
                             value = lanInput,
                             onValueChange = { lanInput = it },
                             singleLine = true,
-                            label = { Text("IP de la PC Cabina (ej: 192.168.1.50)", fontSize = 11.sp) },
+                            label = { Text("IP de la PC Cabina (ej: 192.168.1.50:3000)", fontSize = 11.sp) },
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedTextColor = Color.White,
                                 unfocusedTextColor = Color.White,

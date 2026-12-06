@@ -55,6 +55,25 @@ function isBlockedCloudUrl(urlString) {
   );
 }
 
+function isYoutubeEmbedRequestUrl(urlString) {
+  if (typeof urlString !== "string" || !urlString.trim()) {
+    return false;
+  }
+  let parsed;
+  try {
+    parsed = new URL(urlString.trim());
+  } catch {
+    return false;
+  }
+  const hostname = parsed.hostname.toLowerCase().replace(/\.+$/, "");
+  return (
+    hostname === "youtube.com" ||
+    hostname.endsWith(".youtube.com") ||
+    hostname === "youtube-nocookie.com" ||
+    hostname.endsWith(".youtube-nocookie.com")
+  );
+}
+
 /**
  * Installs a Chromium session webRequest filter that cancels outbound requests to PonelePlay cloud
  * hosts while allowing local LAN, localhost, and media playback hosts (YouTube, LRCLIB, fonts).
@@ -66,6 +85,18 @@ function installLocalOnlyNetworkGuard(targetSession) {
   targetSession.webRequest.onBeforeRequest((details, callback) => {
     callback({ cancel: isBlockedCloudUrl(details?.url) });
   });
+  if (typeof targetSession.webRequest.onBeforeSendHeaders === "function") {
+    targetSession.webRequest.onBeforeSendHeaders((details, callback) => {
+      const headers = details?.requestHeaders ? { ...details.requestHeaders } : {};
+      if (isYoutubeEmbedRequestUrl(details?.url)) {
+        const hasReferer = Object.keys(headers).some((k) => k.toLowerCase() === "referer");
+        if (!hasReferer) {
+          headers.Referer = "http://127.0.0.1/";
+        }
+      }
+      callback({ requestHeaders: headers });
+    });
+  }
   return true;
 }
 

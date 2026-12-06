@@ -121,6 +121,30 @@ function isNonFallbackPairingError(code?: string | null, message?: string | null
   );
 }
 
+export function formatPairingLicenseError(code?: string | null, rawMessage?: string | null): string {
+  const cleanCode = (code || "").trim();
+  const cleanMsg = (rawMessage || "").trim();
+  const token = NON_FALLBACK_PAIRING_ERROR_CODES.has(cleanCode)
+    ? cleanCode
+    : NON_FALLBACK_PAIRING_ERROR_CODES.has(cleanMsg)
+      ? cleanMsg
+      : "";
+
+  if (token === "LICENSE_LIMIT_TV") {
+    return "Tu plan actual alcanzó el máximo de TV(s) conectadas (LICENSE_LIMIT_TV). Desvinculá una pantalla anterior o activá una licencia Pro.";
+  }
+  if (token === "LICENSE_EXPIRED") {
+    return "Tu licencia o período de prueba de 7 días ha expirado (LICENSE_EXPIRED).";
+  }
+  if (token === "CLOCK_ROLLBACK_DETECTED") {
+    return "Se detectó un retroceso en el reloj del sistema. Corregí la fecha y hora para continuar (CLOCK_ROLLBACK_DETECTED).";
+  }
+  if (token === "LICENSE_INVALID") {
+    return "La licencia actual no es válida para este equipo (LICENSE_INVALID).";
+  }
+  return cleanMsg || cleanCode || "Error al vincular pantalla TV";
+}
+
 export async function confirmTvPairingCode(
   slug: string,
   code: string,
@@ -140,14 +164,14 @@ export async function confirmTvPairingCode(
     if (error) {
       const errCode = (error as { code?: string }).code;
       if (isNonFallbackPairingError(errCode, error.message)) {
-        nonFallbackError = new Error(error.message || errCode || "LICENSE_LIMIT_TV");
+        nonFallbackError = new Error(formatPairingLicenseError(errCode, error.message));
       }
     } else if (data) {
       const res = data as TvPairingConfirmResponse & { code?: string };
       if (res.ok) {
         confirmed = res;
       } else if (isNonFallbackPairingError(res.code, res.error)) {
-        nonFallbackError = new Error(res.error || res.code || "LICENSE_LIMIT_TV");
+        nonFallbackError = new Error(formatPairingLicenseError(res.code, res.error));
       }
     }
   } catch {
@@ -171,11 +195,11 @@ export async function confirmTvPairingCode(
           deviceName: deviceName || null,
         }),
       });
-      const apiData = (await apiRes.json()) as TvPairingConfirmResponse;
+      const apiData = (await apiRes.json()) as TvPairingConfirmResponse & { code?: string };
       if (apiData.ok) {
         confirmed = apiData;
-      } else if (apiData.error) {
-        apiErrorMsg = apiData.error;
+      } else if (apiData.error || apiData.code) {
+        apiErrorMsg = formatPairingLicenseError(apiData.code, apiData.error);
       }
     } catch {
       // Ignore fetch errors in non-browser tests

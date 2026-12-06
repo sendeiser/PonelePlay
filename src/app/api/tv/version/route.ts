@@ -17,13 +17,13 @@ export async function GET(req: NextRequest) {
   return NextResponse.json(
     {
       ok: true,
-      versionCode: 14,
-      versionName: "3.4.0",
+      versionCode: 15,
+      versionName: "3.4.1",
       apkUrl,
       releaseNotes:
-        "Soporte para PonelePlay Desktop 100% local: autodescubrimiento LAN mDNS (mode=local) en puertos 3000-3002/4321, sincronización sin nube y actualizaciones directas desde la PC local.",
+        "Mejora de vinculación LAN en Android TV: prioriza puerto local :3000 de PonelePlay Desktop, valida IP manual al instante y actualiza el panel local.",
       mandatory: false,
-      publishedAt: "2026-12-05T23:55:00.000Z",
+      publishedAt: "2026-12-06T00:40:00.000Z",
     },
     {
       headers: {

@@ -23,6 +23,7 @@ import {
   X,
 } from "lucide-react";
 import { sendPlaybackCommand } from "@/lib/api/master-control";
+import { getClientLanOrigin, isClientLocalRuntime } from "@/lib/local/client-runtime";
 import {
   confirmTvPairingCode,
   listVenuePlayerDevices,
@@ -59,6 +60,7 @@ export function TvDevicesManagerModal({
   const [devices, setDevices] = useState<PlayerDeviceItem[]>([]);
   const [loadingDevices, setLoadingDevices] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [copiedLanUrl, setCopiedLanUrl] = useState(false);
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
@@ -140,12 +142,26 @@ export function TvDevicesManagerModal({
   }
 
   function handleCopyPlayerLink(token: string) {
-    const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost:3000";
+    const localOrigin = isClientLocalRuntime() ? getClientLanOrigin() : null;
+    const origin =
+      localOrigin ||
+      (typeof window !== "undefined" ? window.location.origin : "http://localhost:3000");
     const url = `${origin}/player/${slug}?token=${token}`;
     navigator.clipboard.writeText(url);
     setCopiedId(token);
     setTimeout(() => setCopiedId(null), 2000);
   }
+
+  const localRuntime = isClientLocalRuntime();
+  const localLanOrigin = localRuntime ? getClientLanOrigin() : null;
+  const localTvEntryUrl = localLanOrigin
+    ? `${localLanOrigin}/tv`
+    : typeof window !== "undefined"
+      ? `${window.location.origin}/tv`
+      : null;
+  const localServerHostPort = localLanOrigin
+    ? localLanOrigin.replace(/^https?:\/\//i, "")
+    : null;
 
   // Update specific TV or All TVs
   async function handleUpdateDisplay(
@@ -261,9 +277,36 @@ export function TvDevicesManagerModal({
                 </span>
                 <p>
                   Abrí la aplicación <span className="text-th-text font-bold">PonelePlay TV</span> en la tele (o ingresá a{" "}
-                  <span className="text-th-accent font-bold">/player/{slug}</span> en el navegador).
-                  Aparecerá un código de 6 dígitos que debés ingresar a continuación.
+                  <span className="text-th-accent font-bold">
+                    {localTvEntryUrl || `/player/${slug}`}
+                  </span>{" "}
+                  en el navegador). Aparecerá un código de 6 dígitos que debés ingresar a continuación.
                 </p>
+                {localRuntime && localTvEntryUrl && (
+                  <div className="mt-2 pt-2 border-t border-th-border flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="space-y-0.5 min-w-0">
+                      <p className="text-th-muted truncate">
+                        IP para Android TV (Ajustes):{" "}
+                        <strong className="text-th-text">{localServerHostPort}</strong>
+                      </p>
+                      <p className="text-th-muted truncate">
+                        TV Web en tu red: <strong className="text-th-accent">{localTvEntryUrl}</strong>
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(localTvEntryUrl);
+                        setCopiedLanUrl(true);
+                        setTimeout(() => setCopiedLanUrl(false), 1800);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-th-card hover:bg-th-card-hover border border-th-border text-th-text font-semibold flex items-center gap-1 shrink-0 cursor-pointer"
+                    >
+                      {copiedLanUrl ? <Check className="size-3 text-th-emerald" /> : <Copy className="size-3" />}
+                      <span>{copiedLanUrl ? "Copiado" : "Copiar URL TV"}</span>
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div>
@@ -297,8 +340,26 @@ export function TvDevicesManagerModal({
               </div>
 
               {error && (
-                <div className="p-3 rounded-xl bg-th-danger-soft border border-th-danger/35 text-th-danger text-xs font-mono">
-                  {error}
+                <div className="p-3 rounded-xl bg-th-danger-soft border border-th-danger/35 text-th-danger text-xs font-mono space-y-2">
+                  <p>{error}</p>
+                  {(error.includes("LICENSE_LIMIT_TV") || error.includes("TV(s) conectadas")) && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-th-danger/20">
+                      <span className="text-[11px] text-th-secondary">
+                        Desvinculá una pantalla anterior o activá una licencia Pro para sumar más TVs.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setError(null);
+                          setActiveTab("list");
+                          void loadDevices();
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-th-card hover:bg-th-card-hover border border-th-border text-th-text text-[11px] font-semibold cursor-pointer"
+                      >
+                        Ver pantallas vinculadas
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 

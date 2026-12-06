@@ -123,7 +123,29 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
     const currentTrackKey = currentTrack
       ? `${currentTrack.itemId ?? ""}|${currentTrack.trackId ?? ""}|${currentTrack.youtubeVideoId ?? ""}|${currentTrack.storagePath ?? ""}|${currentTrack.source ?? ""}`
       : "";
+    const currentTrackKeyRef = useRef<string>(currentTrackKey);
+    currentTrackKeyRef.current = currentTrackKey;
+    const shouldMountYoutubeRef = useRef<boolean>(shouldMountYoutube);
+    shouldMountYoutubeRef.current = shouldMountYoutube;
     const lastHandledTrackKeyRef = useRef<string>(currentTrackKey);
+    const trackEndFiredKeyRef = useRef<string>("");
+    const nearEndSinceMsRef = useRef<number>(0);
+
+    const canAcceptTrackEnd = useCallback((currSec: number, durSec: number): boolean => {
+      const sinceLoad = Date.now() - trackLoadedAtRef.current;
+      if (sinceLoad > 4000) return true;
+      if (sinceLoad > 1500 && durSec > 5 && currSec >= durSec - 3) {
+        return true;
+      }
+      return false;
+    }, []);
+
+    const fireTrackEndedOnce = useCallback(() => {
+      const key = currentTrackKeyRef.current || currentVideoIdRef.current || "track";
+      if (trackEndFiredKeyRef.current === key) return;
+      trackEndFiredKeyRef.current = key;
+      onTrackEndedRef.current();
+    }, []);
 
     // Reset elapsed timer on track change
     useEffect(() => {
@@ -131,6 +153,8 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
       trackLoadedAtRef.current = Date.now();
       lastPollAtRef.current = Date.now();
       seekLockUntilRef.current = 0;
+      trackEndFiredKeyRef.current = "";
+      nearEndSinceMsRef.current = 0;
     }, [currentTrackKey]);
 
     // Capture YouTube postMessage events and widget IDs
@@ -150,7 +174,11 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
           capturedWidgetIdRef.current = data.id;
         }
         if (data.event === "infoDelivery" && data.info) {
-          const info = data.info as { currentTime?: number; duration?: number };
+          const info = data.info as {
+            currentTime?: number;
+            duration?: number;
+            playerState?: number;
+          };
           if (
             typeof info.currentTime === "number" &&
             info.currentTime >= 0 &&
@@ -159,11 +187,20 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
           ) {
             lastReportedTimeRef.current = Math.round(info.currentTime * 1000) / 1000;
           }
+          if (info.playerState === 0) {
+            const dur =
+              typeof info.duration === "number" && info.duration > 0
+                ? info.duration
+                : currentTrackRef.current?.durationSeconds ?? 0;
+            if (canAcceptTrackEnd(lastReportedTimeRef.current, dur)) {
+              fireTrackEndedOnce();
+            }
+          }
         }
       }
       window.addEventListener("message", onMessage);
       return () => window.removeEventListener("message", onMessage);
-    }, []);
+    }, [canAcceptTrackEnd, fireTrackEndedOnce]);
 
     const sendIframeCommand = useCallback((func: string, args: unknown[] = []) => {
       if (playerRef.current) {
@@ -309,8 +346,8 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
       }
 
       const handleEnded = () => {
-        if (Date.now() - trackLoadedAtRef.current > 3000) {
-          onTrackEndedRef.current();
+        if (Date.now() - trackLoadedAtRef.current > 1500) {
+          fireTrackEndedOnce();
         }
       };
 
@@ -343,6 +380,8 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
           trackLoadedAtRef.current = Date.now();
           lastPollAtRef.current = Date.now();
           seekLockUntilRef.current = 0;
+          trackEndFiredKeyRef.current = "";
+          nearEndSinceMsRef.current = 0;
         }
         return;
       }
@@ -509,9 +548,14 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
                   }
                 }
                 // event.data === 0 is YT.PlayerState.ENDED
-                // Ignore spurious ENDED events that occur within 6s of loading a track
-                // (caused by stopVideo or YouTube releasing the previous video)
-                if (event.data === 0 && Date.now() - trackLoadedAtRef.current > 6000) {
+                // Ignore spurious ENDED events right after loading a track unless near real end after seek
+                if (
+                  event.data === 0 &&
+                  canAcceptTrackEnd(
+                    lastReportedTimeRef.current,
+                    currentTrackRef.current?.durationSeconds ?? 0,
+                  )
+                ) {
                   let matchesActiveVideo = true;
                   try {
                     const vd = (
@@ -528,22 +572,29 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
                     }
                   } catch {}
                   if (matchesActiveVideo) {
-                    onTrackEndedRef.current();
+                    fireTrackEndedOnce();
                   }
                 }
               },
               onError: (event) => {
                 console.warn("YouTube audio playback error code:", event.data);
-                if (event.data === 150 || event.data === 101 || event.data === 2) {
+                if (
+                  event.data === 2 ||
+                  event.data === 5 ||
+                  event.data === 100 ||
+                  event.data === 101 ||
+                  event.data === 150 ||
+                  event.data === 153
+                ) {
                   const erroredVideoId = currentVideoIdRef.current;
                   if (errorSkipTimerRef.current) clearTimeout(errorSkipTimerRef.current);
                   errorSkipTimerRef.current = setTimeout(() => {
                     errorSkipTimerRef.current = null;
                     if (
                       currentVideoIdRef.current === erroredVideoId &&
-                      Date.now() - trackLoadedAtRef.current > 3000
+                      Date.now() - trackLoadedAtRef.current > 2000
                     ) {
-                      onTrackEndedRef.current();
+                      fireTrackEndedOnce();
                     }
                   }, 800);
                 }
@@ -670,6 +721,12 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
               const d = Math.floor(playerRef.current.getDuration() || 0);
               if (t >= 0) currentTime = Math.round(t * 1000) / 1000;
               if (d > 0) duration = d;
+              const st = (
+                playerRef.current as unknown as { getPlayerState?: () => number }
+              ).getPlayerState?.();
+              if (st === 0 && canAcceptTrackEnd(currentTime >= 0 ? currentTime : lastReportedTimeRef.current, duration)) {
+                fireTrackEndedOnce();
+              }
             }
           } catch {
             // Ignore
@@ -694,12 +751,35 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
         }
 
         onProgressRef.current?.(currentTime, duration > 0 ? duration : null);
+
+        if (currentTrackRef.current && !isPausedRef.current && duration > 5) {
+          if (
+            !shouldMountYoutubeRef.current ||
+            (currentTrackRef.current.source !== "upload" && !playerRef.current)
+          ) {
+            if (currentTime >= duration + 0.5 && now - trackLoadedAtRef.current > 4000) {
+              fireTrackEndedOnce();
+            }
+          } else if (currentTime >= duration - 0.35) {
+            if (nearEndSinceMsRef.current === 0) {
+              nearEndSinceMsRef.current = now;
+            }
+            if (
+              (now - nearEndSinceMsRef.current >= 1800 || currentTime >= duration + 1.5) &&
+              canAcceptTrackEnd(currentTime, duration)
+            ) {
+              fireTrackEndedOnce();
+            }
+          } else if (currentTime < duration - 0.6) {
+            nearEndSinceMsRef.current = 0;
+          }
+        }
       }, 120);
 
       return () => {
         clearInterval(timer);
       };
-    }, []);
+    }, [canAcceptTrackEnd, fireTrackEndedOnce]);
 
     const startAtPosition = useCallback((startSec: number) => {
       startHoldUntilRef.current = 0;
@@ -866,6 +946,7 @@ export const PanelAudioEngine = forwardRef<PanelAudioEngineRef, PanelAudioEngine
         seekAnchorSecRef.current = clamped;
         seekStartedAtRef.current = now;
         seekLockUntilRef.current = now + 700;
+        nearEndSinceMsRef.current = 0;
         startHoldUntilRef.current = 0;
         if (startHoldTimerRef.current) {
           clearTimeout(startHoldTimerRef.current);

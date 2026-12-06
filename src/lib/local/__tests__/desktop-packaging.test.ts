@@ -148,6 +148,8 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
       expect(source).toContain("installLocalOnlyNetworkGuard");
       expect(source).toContain("will-navigate");
       expect(source).toContain("setWindowOpenHandler");
+      expect(source).toContain("backgroundThrottling: false");
+      expect(combinedSource).toContain("onBeforeSendHeaders");
       expect(combinedSource).toContain("Modo Bandeja (Ocultar UI — máx. ahorro RAM)");
       expect(combinedSource).toContain("Abrir PonelePlay");
       expect(combinedSource).toContain("Salir por completo");
@@ -687,7 +689,7 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
     });
   });
 
-  describe("/api/tv/version runtime APK URL & v3.4.0 metadata", () => {
+  describe("/api/tv/version runtime APK URL & v3.4.1 metadata", () => {
     it("returns local LAN apkUrl in local runtime and netlify apkUrl in cloud runtime", async () => {
       const prevRuntime = process.env.PONELEPLAY_RUNTIME;
       const prevPublicRuntime = process.env.NEXT_PUBLIC_PONELEPLAY_RUNTIME;
@@ -712,8 +714,8 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
           apkUrl: string;
         };
         expect(localBody.ok).toBe(true);
-        expect(localBody.versionCode).toBe(14);
-        expect(localBody.versionName).toBe("3.4.0");
+        expect(localBody.versionCode).toBe(15);
+        expect(localBody.versionName).toBe("3.4.1");
         expect(localBody.apkUrl).toBe("http://192.168.1.50:3000/tv.apk");
 
         process.env.PONELEPLAY_RUNTIME = "cloud";
@@ -729,8 +731,8 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
           apkUrl: string;
         };
         expect(cloudBody.ok).toBe(true);
-        expect(cloudBody.versionCode).toBe(14);
-        expect(cloudBody.versionName).toBe("3.4.0");
+        expect(cloudBody.versionCode).toBe(15);
+        expect(cloudBody.versionName).toBe("3.4.1");
         expect(cloudBody.apkUrl).toBe("https://poneleplay.netlify.app/tv.apk");
       } finally {
         if (prevRuntime === undefined) delete process.env.PONELEPLAY_RUNTIME;
@@ -741,6 +743,58 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
         else process.env.PONELEPLAY_LAN_IP = prevLanIp;
         if (prevPort === undefined) delete process.env.PORT;
         else process.env.PORT = prevPort;
+      }
+    });
+
+    it("maps LICENSE_LIMIT_TV RPC error to readable Spanish UI message while preserving error code contract", async () => {
+      const { DatabaseSync } = await import("node:sqlite");
+      const { ensureDbSchemaReady } = await import("../db/rpc-schema");
+      const { executeLocalRpc, getLocalLicensePolicyHook, setLocalLicensePolicyHook, registerLocalLicensePolicyHook } =
+        await import("../db/rpcs");
+      const { initializeTrialIfNeeded } = await import("../license/license-service");
+      const { getMachineId } = await import("../license/machine-id");
+      const { formatPairingLicenseError } = await import("../../api/tv-pairing");
+
+      const prevHook = getLocalLicensePolicyHook();
+      const db = new DatabaseSync(":memory:");
+      try {
+        ensureDbSchemaReady(db);
+        initializeTrialIfNeeded(db, getMachineId());
+        registerLocalLicensePolicyHook();
+
+        const ownerId = "owner-1";
+        const venueId = "venue-1";
+        const ts = new Date().toISOString();
+        db.prepare(
+          "INSERT INTO venues (id, owner_id, slug, name, created_at) VALUES (?, ?, ?, ?, ?)",
+        ).run(venueId, ownerId, "bar-tv-test", "Bar TV Test", ts);
+        db.prepare(
+          "INSERT INTO player_devices (id, venue_id, name, token_hash, paired_by_owner_id, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        ).run("dev-1", venueId, "TV 1", "hash-1", ownerId, ts);
+        db.prepare(
+          "INSERT INTO tv_pairing_codes (id, venue_slug, code, device_name, raw_token, paired, created_at, expires_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)",
+        ).run(
+          "pair-1",
+          "bar-tv-test",
+          "123456",
+          "TV 2",
+          "raw-tok-2",
+          ts,
+          new Date(Date.now() + 600_000).toISOString(),
+        );
+
+        const res = executeLocalRpc(db, "confirm_tv_pairing_code", {
+          p_venue_slug: "bar-tv-test",
+          p_code: "123456",
+        });
+        expect(res.error?.code).toBe("LICENSE_LIMIT_TV");
+        expect(res.error?.message).toBe("LICENSE_LIMIT_TV");
+        const formatted = formatPairingLicenseError(res.error?.code, res.error?.message);
+        expect(formatted).toContain("TV(s) conectadas");
+        expect(formatted).toContain("LICENSE_LIMIT_TV");
+      } finally {
+        setLocalLicensePolicyHook(prevHook);
+        db.close();
       }
     });
   });
