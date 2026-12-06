@@ -129,7 +129,8 @@ class LocalServerForegroundService : Service() {
                 },
                 onEqChanged = { eqCfg -> fx.apply(eqCfg) },
                 onServerEvent = { refreshStatusSnapshot() },
-                hostPlatform = currentHostRole
+                hostPlatform = currentHostRole,
+                lanIpProvider = { LanNetworkHelper.detectPreferredLanIp(applicationContext) }
             )
 
             val port = srv.start()
@@ -157,7 +158,7 @@ class LocalServerForegroundService : Service() {
         val srv = httpServer ?: return
         val auth = authService ?: return
         val lic = licenseService ?: return
-        val lanIp = LanNetworkHelper.detectPreferredLanIp()
+        val lanIp = LanNetworkHelper.detectPreferredLanIp(applicationContext)
         val port = srv.boundPort
         val venue = auth.getPrimaryVenueInfo()
         val licInfo = lic.getStatus()
@@ -193,7 +194,7 @@ class LocalServerForegroundService : Service() {
                 setPort(port)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                     setAttribute("mode", "local")
-                    setAttribute("version", "3.5.2")
+                    setAttribute("version", "3.5.3")
                     setAttribute("port", port.toString())
                     setAttribute("host", currentHostRole)
                 }

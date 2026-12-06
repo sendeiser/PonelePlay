@@ -49,7 +49,10 @@
   .pill-party { background:rgba(217,70,239,.18); border-color:rgba(217,70,239,.55); color:#f5d0fe; }
   .pill-bar { background:rgba(34,211,238,.14); border-color:rgba(34,211,238,.45); color:#a5f3fc; }
   .muted { color:var(--muted); font-size:13px; }
-  .tabs { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:6px; }
+  .tabs { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; }
+  @media (min-width: 620px) {
+    .tabs { grid-template-columns:repeat(6,minmax(0,1fr)); }
+  }
   .tab {
     min-height:44px; display:flex; align-items:center; justify-content:center;
     text-align:center; padding:8px 4px; border-radius:12px; background:var(--card2);
@@ -164,8 +167,20 @@
         </div>
         <button id="nightBtn" class="btn btn-ok" onclick="toggleNight()">Noche</button>
       </div>
+      <div id="seekBox" class="hidden" style="display:flex;flex-direction:column;gap:4px;">
+        <input id="seekSlider" type="range" min="0" max="210" step="1" value="0" oninput="npPosLbl.textContent=fmtSec(Number(this.value))" onchange="sendCmd('seek',{seconds:Number(this.value)})" />
+        <div class="row" style="font-size:12px;font-family:monospace;color:var(--muted);">
+          <span id="npPosLbl">0:00</span>
+          <span id="npDurLbl">0:00</span>
+        </div>
+      </div>
       <div class="grid3">
-        <button class="btn btn-primary" onclick="sendCmd('toggle_pause')">⏯ Play / Pausa</button>
+        <button class="btn" onclick="sendCmd('restart')">⏮ 0:00</button>
+        <button class="btn" onclick="sendCmd('seek_delta',{deltaSeconds:-10})">⏪ -10s</button>
+        <button class="btn" onclick="sendCmd('seek_delta',{deltaSeconds:10})">⏩ +10s</button>
+      </div>
+      <div class="grid3">
+        <button id="playPauseBtn" class="btn btn-primary" onclick="sendCmd('toggle_pause')">⏯ Play / Pausa</button>
         <button class="btn" onclick="sendCmd('skip')">⏭ Siguiente</button>
         <button id="tvMuteBtn" class="btn" onclick="sendCmd('toggle_tv_mute')">🔊 Audio TV</button>
       </div>
@@ -181,11 +196,12 @@
     </div>
 
     <div class="tabs">
-      <div class="tab active" onclick="setTab('search',this)">Buscar</div>
-      <div class="tab" onclick="setTab('queue',this)">Cola (<span id="qCount">0</span>)</div>
-      <div class="tab" onclick="setTab('party',this)">🎉 Fiesta</div>
-      <div class="tab" onclick="setTab('tvs',this)">TVs</div>
-      <div class="tab" onclick="setTab('codes',this)">Códigos</div>
+      <div class="tab active" data-tab="search" onclick="setTab('search',this)">Buscar</div>
+      <div class="tab" data-tab="queue" onclick="setTab('queue',this)">Cola (<span id="qCount">0</span>)</div>
+      <div class="tab" data-tab="party" onclick="setTab('party',this)">🎉 Fiesta</div>
+      <div class="tab" data-tab="tvs" onclick="setTab('tvs',this)">TVs</div>
+      <div class="tab" data-tab="codes" onclick="setTab('codes',this)">Códigos</div>
+      <div class="tab" data-tab="config" onclick="setTab('config',this)">⚙️ Config</div>
     </div>
 
     <!-- TAB BUSCAR YT -->
@@ -316,6 +332,91 @@
       </div>
       <div id="codesList" style="display:flex;flex-direction:column;gap:8px;"></div>
     </div>
+
+    <!-- TAB CONFIGURACIONES COMPLETAS -->
+    <div id="tab-config" class="card hidden" style="display:flex;flex-direction:column;gap:14px;">
+      <div class="title" style="font-size:17px;">⚙️ Configuraciones Completas</div>
+
+      <div class="subcard" style="display:flex;flex-direction:column;gap:8px;">
+        <strong style="font-size:14px;color:var(--cyan);">Identidad y Seguridad</strong>
+        <label class="sub">Nombre del Bar / Evento</label>
+        <input id="cfgVenueName" class="input" placeholder="Nombre del local" />
+        <label class="sub">Mensaje de bienvenida / noche cerrada en clientes</label>
+        <input id="cfgJoinMsg" class="input" placeholder="Ej: ¡Bienvenidos! Pedí tu música gratis" />
+        <label class="sub">Cambiar PIN de Staff (opcional, mín. 4 dígitos)</label>
+        <input id="cfgStaffPin" class="input" placeholder="Dejar vacío para mantener el actual" />
+      </div>
+
+      <div class="subcard" style="display:flex;flex-direction:column;gap:8px;">
+        <strong style="font-size:14px;color:var(--cyan);">Reglas y Moderación</strong>
+        <label style="display:flex;align-items:center;gap:8px;font-size:14px;font-weight:700;">
+          <input id="cfgExplicit" type="checkbox" style="width:20px;height:20px;" /> Filtro de contenido explícito activo
+        </label>
+        <label class="sub">Palabras bloqueadas (separadas por coma)</label>
+        <input id="cfgKeywords" class="input" />
+        <div class="grid2">
+          <div>
+            <label class="sub">Duración máx. (seg)</label>
+            <input id="cfgMaxDur" class="input" type="number" value="480" />
+          </div>
+          <div>
+            <label class="sub">Máx. cola canciones</label>
+            <input id="cfgMaxQueue" class="input" type="number" value="30" />
+          </div>
+          <div>
+            <label class="sub">Máx. pedidos por cliente (Bar)</label>
+            <input id="cfgMaxProps" class="input" type="number" value="5" />
+          </div>
+          <div>
+            <label class="sub">Duración ronda votación (seg)</label>
+            <input id="cfgRoundSec" class="input" type="number" value="180" />
+          </div>
+        </div>
+        <label style="display:flex;align-items:center;gap:8px;font-size:14px;font-weight:700;">
+          <input id="cfgRoundsOn" type="checkbox" style="width:20px;height:20px;" /> Rondas de votación automáticas
+        </label>
+      </div>
+
+      <div class="subcard" style="display:flex;flex-direction:column;gap:8px;">
+        <strong style="font-size:14px;color:var(--cyan);">Parámetros de Fiesta y Dedicatorias</strong>
+        <div class="grid2">
+          <div>
+            <label class="sub">Votos p/ entrar a cola (Pre-Cola)</label>
+            <input id="cfgMinVotes" class="input" type="number" min="1" max="50" value="1" />
+          </div>
+          <div>
+            <label class="sub">Cooldown Turbo (seg)</label>
+            <input id="cfgTurboCool" class="input" type="number" min="10" max="600" value="180" />
+          </div>
+          <div>
+            <label class="sub">Votos para saltar tema</label>
+            <input id="cfgSkipThresh" class="input" type="number" min="1" max="50" value="3" />
+          </div>
+          <div>
+            <label class="sub">Repeticiones dedicatoria</label>
+            <input id="cfgDedRep" class="input" type="number" min="0" max="5" value="2" />
+          </div>
+        </div>
+        <label style="display:flex;align-items:center;gap:8px;font-size:14px;font-weight:700;">
+          <input id="cfgAllowDed" type="checkbox" style="width:20px;height:20px;" /> Permitir dedicatorias en TV
+        </label>
+        <label style="display:flex;align-items:center;gap:8px;font-size:14px;font-weight:700;">
+          <input id="cfgAllowKaraoke" type="checkbox" style="width:20px;height:20px;" /> Permitir Karaoke para clientes
+        </label>
+      </div>
+
+      <div class="subcard" style="display:flex;flex-direction:column;gap:8px;">
+        <strong style="font-size:14px;color:var(--cyan);">Pantalla TV</strong>
+        <label style="display:flex;align-items:center;gap:8px;font-size:14px;font-weight:700;">
+          <input id="cfgShowQueue" type="checkbox" style="width:20px;height:20px;" /> Mostrar Cola en pantalla TV
+        </label>
+        <label style="display:flex;align-items:center;gap:8px;font-size:14px;font-weight:700;">
+          <input id="cfgShowProps" type="checkbox" style="width:20px;height:20px;" /> Mostrar Pre-Cola en pantalla TV
+        </label>
+      </div>
+
+      <button class="btn btn-primary" onclick="saveFullSettings()">💾 Guardar Todas las Configuraciones</button>
+    </div>
   </div>
 </div>
 
@@ -415,9 +516,11 @@
 
 <script>
 let slug="", isOpen=false, guestUrl="", pendingBoost=null, setupType="party", dedStyle="neon", curKaraoke=false;
+let curNpPos=0, curNpDur=0, curPaused=false, lastTrackTitle="";
 let partyCfg = {venueType:"bar",partyMode:"democratic",votesPerGuest:3,skipVoteEnabled:true,skipVotesThreshold:3};
 let eq = {enabled:false,preampDb:0,bands:{"60":0,"170":0,"400":0,"1000":0,"3500":0,"10000":0},limiterEnabled:true,preset:"flat",boostDisclaimerAccepted:false};
 const BANDS=[["60","60 Hz"],["170","170 Hz"],["400","400 Hz"],["1000","1 kHz"],["3500","3.5 kHz"],["10000","10 kHz"]];
+function fmtSec(s){if(!s||s<=0)return "0:00";const m=Math.floor(s/60),r=Math.floor(s%60);return m+":"+(r<10?"0":"")+r;}
 
 function toast(m){const el=document.getElementById("toast");el.textContent=m;el.style.display="block";clearTimeout(window._tT);window._tT=setTimeout(()=>el.style.display="none",2800);}
 function copyText(t){navigator.clipboard?.writeText(t);toast("Copiado");}
@@ -461,7 +564,15 @@ async function boot(){
     venueModePill.classList.remove("hidden");
     venueHeader.textContent = (auth.venueName || slug) + " · " + info.lanUrl;
     await refreshNight();
+    await loadFullSettings();
     setInterval(refreshNight, 4000);
+    setInterval(()=>{
+      if(curNpDur > 0 && !curPaused && curNpPos < curNpDur){
+        curNpPos++;
+        seekSlider.value = curNpPos;
+        npPosLbl.textContent = fmtSec(curNpPos);
+      }
+    }, 1000);
   } catch(e){ toast(e.message); }
 }
 
@@ -503,6 +614,24 @@ async function refreshNight(){
     nightBtn.textContent = isOpen ? "Noche Abierta" : "Abrir Noche";
     npTitle.textContent = d.nowPlaying ? d.nowPlaying.title : "Sin canción activa";
     npArtist.textContent = d.nowPlaying ? d.nowPlaying.artist : "Buscá un tema en YouTube";
+    curPaused = !!d.playback?.isPaused;
+    playPauseBtn.textContent = curPaused ? "▶ Reanudar" : "⏸ Pausar";
+    if(d.nowPlaying){
+      curNpDur = d.nowPlaying.durationSeconds || 210;
+      const srvPos = Math.floor(d.playback?.positionSeconds || 0);
+      if(Math.abs(srvPos - curNpPos) > 3 || lastTrackTitle !== d.nowPlaying.title){
+        curNpPos = srvPos;
+        lastTrackTitle = d.nowPlaying.title;
+      }
+      seekSlider.max = curNpDur;
+      seekSlider.value = curNpPos;
+      npPosLbl.textContent = fmtSec(curNpPos);
+      npDurLbl.textContent = fmtSec(curNpDur);
+      seekBox.classList.remove("hidden");
+    } else {
+      curNpDur = 0; curNpPos = 0; lastTrackTitle = "";
+      seekBox.classList.add("hidden");
+    }
     volSlider.value = d.playback?.volume ?? 85;
     volLbl.textContent = (d.playback?.volume ?? 85) + "%";
     curKaraoke = !!d.playback?.karaokeMode;
@@ -633,9 +762,80 @@ async function revokeDev(id){ try{ await api("/api/tv/pair",{method:"POST",body:
 async function genCode(){ try{ const r=await api("/api/panel/codes",{method:"POST",body:JSON.stringify({slug,credits:Number(codeCredits.value||5),maxUses:1})}); toast("Código: "+r.code); refreshNight(); }catch(e){toast(e.message);} }
 
 function setTab(name,el){
-  ["search","queue","party","tvs","codes"].forEach(n=>document.getElementById("tab-"+n).classList.toggle("hidden",n!==name));
+  ["search","queue","party","tvs","codes","config"].forEach(n=>document.getElementById("tab-"+n).classList.toggle("hidden",n!==name));
   document.querySelectorAll(".tab").forEach(t=>t.classList.remove("active"));
-  if(el) el.classList.add("active");
+  const targetEl = el || document.querySelector('.tab[data-tab="'+name+'"]');
+  if(targetEl) targetEl.classList.add("active");
+  if(name==="config") loadFullSettings();
+}
+window.openConfigTab = () => setTab("config");
+
+async function loadFullSettings(){
+  if(!slug) return;
+  try{
+    const d = await api("/api/panel/settings/"+encodeURIComponent(slug));
+    if(d.venue){
+      cfgVenueName.value = d.venue.name || "";
+      cfgJoinMsg.value = d.venue.joinMessage || "";
+    }
+    if(d.settings){
+      cfgExplicit.checked = d.settings.explicitFilterEnabled !== false;
+      cfgKeywords.value = d.settings.explicitKeywords || "";
+      cfgMaxDur.value = d.settings.maxSongDurationSeconds || 480;
+      cfgMaxProps.value = d.settings.maxProposalsPerParticipant || 5;
+      cfgMaxQueue.value = d.settings.maxQueueSize || 30;
+      cfgRoundsOn.checked = d.settings.votingRoundsEnabled !== false;
+      cfgRoundSec.value = d.settings.votingRoundSeconds || 180;
+    }
+    if(d.partyConfig){
+      cfgMinVotes.value = d.partyConfig.minVotesToQueue || 1;
+      cfgTurboCool.value = d.partyConfig.turboCooldownSeconds || 180;
+      cfgSkipThresh.value = d.partyConfig.skipVotesThreshold || 3;
+      cfgDedRep.value = d.partyConfig.dedicationRepeats ?? 2;
+      cfgAllowDed.checked = d.partyConfig.allowDedications !== false;
+      cfgAllowKaraoke.checked = d.partyConfig.allowGuestKaraoke !== false;
+    }
+    if(d.displayConfig){
+      cfgShowQueue.checked = d.displayConfig.showQueue !== false;
+      cfgShowProps.checked = d.displayConfig.showProposals !== false;
+    }
+  }catch(_){}
+}
+
+async function saveFullSettings(){
+  try{
+    const payload = {
+      venueName: cfgVenueName.value.trim(),
+      staffPin: cfgStaffPin.value.trim(),
+      settings: {
+        joinMessage: cfgJoinMsg.value.trim(),
+        explicitFilterEnabled: cfgExplicit.checked,
+        explicitKeywords: cfgKeywords.value.trim(),
+        maxSongDurationSeconds: Number(cfgMaxDur.value || 480),
+        maxProposalsPerParticipant: Number(cfgMaxProps.value || 5),
+        maxQueueSize: Number(cfgMaxQueue.value || 30),
+        votingRoundsEnabled: cfgRoundsOn.checked,
+        votingRoundSeconds: Number(cfgRoundSec.value || 180)
+      },
+      partyConfig: {
+        minVotesToQueue: Number(cfgMinVotes.value || 1),
+        turboCooldownSeconds: Number(cfgTurboCool.value || 180),
+        skipVotesThreshold: Number(cfgSkipThresh.value || 3),
+        dedicationRepeats: Number(cfgDedRep.value || 2),
+        allowDedications: cfgAllowDed.checked,
+        allowGuestKaraoke: cfgAllowKaraoke.checked
+      },
+      displayConfig: {
+        showQueue: cfgShowQueue.checked,
+        showProposals: cfgShowProps.checked
+      }
+    };
+    const r = await api("/api/panel/settings/"+encodeURIComponent(slug), {method:"POST", body:JSON.stringify(payload)});
+    cfgStaffPin.value = "";
+    if(r.venue?.name) venueHeader.textContent = r.venue.name;
+    toast("💾 Configuraciones guardadas y aplicadas");
+    refreshNight();
+  }catch(e){toast(e.message);}
 }
 function openLicModal(){ openModal("licModal"); }
 async function activateLic(){ try{ const r=await api("/api/local/license",{method:"POST",body:JSON.stringify({licenseKey:licKeyInput.value})}); updateLicBadge(r); closeModal("licModal"); toast("Licencia activada"); }catch(e){toast(e.message);} }

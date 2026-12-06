@@ -17,13 +17,13 @@ export async function GET(req: NextRequest) {
   return NextResponse.json(
     {
       ok: true,
-      versionCode: 18,
-      versionName: "3.5.2",
+      versionCode: 19,
+      versionName: "3.5.3",
       apkUrl,
       releaseNotes:
-        "Android TV v3.5.2: cliente invitado web-paridad completo (Bar + Fiesta + Pre-Cola + Dedicatorias + Mi Mesa + WebSocket en vivo).",
+        "Android TV v3.5.3: corrige URL QR 127.0.0.1 en TV Autónoma y agrega controles completos de reproducción y configuración.",
       mandatory: false,
-      publishedAt: "2026-12-06T23:20:00.000Z",
+      publishedAt: "2026-12-06T23:55:00.000Z",
     },
     {
       headers: {

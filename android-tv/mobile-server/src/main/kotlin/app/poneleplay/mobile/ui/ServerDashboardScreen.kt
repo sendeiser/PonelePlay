@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,11 +29,16 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -48,8 +54,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.poneleplay.local.service.LocalServerStatus
+import app.poneleplay.mobile.MobileLivePlaybackState
 import app.poneleplay.mobile.MobileQrGenerator
 import app.poneleplay.mobile.MobileServerFormatters
+import org.json.JSONObject
 
 private val BgDark = Color(0xFF070A13)
 private val CardBg = Color(0xFF0F1526)
@@ -66,10 +74,13 @@ private val TextMuted = Color(0xFF94A3B8)
 fun ServerDashboardScreen(
     status: LocalServerStatus,
     isIgnoringBatteryOptimizations: Boolean,
+    livePlayback: MobileLivePlaybackState? = null,
     onStartServer: () -> Unit,
     onStopServer: () -> Unit,
     onRefreshNetwork: () -> Unit,
-    onOpenPanelTab: () -> Unit
+    onOpenPanelTab: () -> Unit,
+    onPlaybackCommand: (String, JSONObject) -> Unit = { _, _ -> },
+    onOpenSettingsInPanel: () -> Unit = onOpenPanelTab
 ) {
     val context = LocalContext.current
     val panelUrl = remember(status.lanUrl) { MobileServerFormatters.buildPanelUrl(status.lanUrl) }
@@ -216,6 +227,16 @@ fun ServerDashboardScreen(
                     }
                 }
             }
+        }
+
+        // Live Playback Control Card (native controls right in Servidor tab)
+        if (status.running && status.setupCompleted) {
+            LivePlaybackControlCard(
+                pb = livePlayback,
+                onPlaybackCommand = onPlaybackCommand,
+                onOpenPanelTab = onOpenPanelTab,
+                onOpenSettingsInPanel = onOpenSettingsInPanel
+            )
         }
 
         // Quick Stats Row
@@ -570,4 +591,229 @@ private fun openBatteryOptimizationSettings(context: Context) {
             context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
         } catch (_: Throwable) {}
     }
+}
+
+@Composable
+private fun LivePlaybackControlCard(
+    pb: MobileLivePlaybackState?,
+    onPlaybackCommand: (String, JSONObject) -> Unit,
+    onOpenPanelTab: () -> Unit,
+    onOpenSettingsInPanel: () -> Unit
+) {
+    val volumeRemote = pb?.volume ?: 85
+    var sliderVolume by remember(volumeRemote) { mutableFloatStateOf(volumeRemote.toFloat()) }
+    LaunchedEffect(volumeRemote) {
+        sliderVolume = volumeRemote.toFloat()
+    }
+
+    val posSec = pb?.positionSeconds?.toInt() ?: 0
+    val durSec = pb?.durationSeconds?.coerceAtLeast(1) ?: 210
+    val progress = if (pb?.trackTitle != null) {
+        (posSec.toFloat() / durSec.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = CardBg),
+        border = BorderStroke(1.dp, CyanAccent.copy(alpha = 0.45f)),
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "REPRODUCCIÓN EN CURSO",
+                    color = CyanAccent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                StatusPill(
+                    text = if (pb?.venueType == "party") "FIESTA" else "BAR",
+                    color = if (pb?.venueType == "party") AmberWarn else CyanAccent
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = pb?.trackTitle ?: "Sin canción activa",
+                    color = TextMain,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = pb?.trackArtist ?: "Buscá o encolá temas en la pestaña Cabina",
+                    color = TextMuted,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (pb?.trackTitle != null) {
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(999.dp)),
+                    color = CyanAccent,
+                    trackColor = CardBgAlt
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(formatSec(posSec), color = TextMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                    Text(
+                        text = if (pb.isPaused) "PAUSADO" else "EN VIVO",
+                        color = if (pb.isPaused) AmberWarn else EmeraldOk,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(formatSec(durSec), color = TextMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                }
+            }
+
+            // Transport bar: Restart, -10s, Play/Pause, +10s, Next
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                ControlCompactBtn("⏮", Modifier.weight(1f)) {
+                    onPlaybackCommand("restart", JSONObject())
+                }
+                ControlCompactBtn("-10s", Modifier.weight(1f)) {
+                    onPlaybackCommand("seek_delta", JSONObject().put("deltaSeconds", -10.0))
+                }
+                Button(
+                    onClick = { onPlaybackCommand("toggle_pause", JSONObject()) },
+                    colors = ButtonDefaults.buttonColors(containerColor = CyanAccent, contentColor = BgDark),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    modifier = Modifier.weight(1.3f)
+                ) {
+                    Text(
+                        text = if (pb?.isPaused == true) "▶ Play" else "⏸ Pausa",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1
+                    )
+                }
+                ControlCompactBtn("+10s", Modifier.weight(1f)) {
+                    onPlaybackCommand("seek_delta", JSONObject().put("deltaSeconds", 10.0))
+                }
+                ControlCompactBtn("⏭", Modifier.weight(1f)) {
+                    onPlaybackCommand("skip", JSONObject())
+                }
+            }
+
+            // Quick Toggles: TV Mute, Karaoke, Settings
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { onPlaybackCommand("toggle_tv_mute", JSONObject()) },
+                    border = BorderStroke(1.dp, if (pb?.tvMuted == true) RoseErr else BorderCol),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = if (pb?.tvMuted == true) RoseErr else TextMain
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(if (pb?.tvMuted == true) "🔇 TV" else "🔊 TV", fontSize = 12.sp, maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = { onPlaybackCommand("set_karaoke_mode", JSONObject()) },
+                    border = BorderStroke(1.dp, if (pb?.karaokeMode == true) CyanAccent else BorderCol),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = if (pb?.karaokeMode == true) CyanAccent else TextMain
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("🎤 Karaoke", fontSize = 12.sp, maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = onOpenSettingsInPanel,
+                    border = BorderStroke(1.dp, CyanAccent.copy(alpha = 0.5f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = CyanAccent),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("⚙ Config", fontSize = 12.sp, maxLines = 1)
+                }
+            }
+
+            // Volume Slider
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Volumen TV", color = TextMuted, fontSize = 12.sp)
+                    Text(
+                        "${sliderVolume.toInt()}%",
+                        color = CyanAccent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Slider(
+                    value = sliderVolume,
+                    onValueChange = { sliderVolume = it },
+                    onValueChangeFinished = {
+                        onPlaybackCommand("set_volume", JSONObject().put("volume", sliderVolume.toInt()))
+                    },
+                    valueRange = 0f..100f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = CyanAccent,
+                        activeTrackColor = CyanAccent,
+                        inactiveTrackColor = CardBgAlt
+                    )
+                )
+            }
+
+            if (pb?.trackTitle == null) {
+                OutlinedButton(
+                    onClick = onOpenPanelTab,
+                    border = BorderStroke(1.dp, BorderCol),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = CyanAccent),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Buscar canciones en Cabina", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ControlCompactBtn(label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    OutlinedButton(
+        onClick = onClick,
+        border = BorderStroke(1.dp, BorderCol),
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = TextMain),
+        shape = RoundedCornerShape(10.dp),
+        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+        modifier = modifier
+    ) {
+        Text(text = label, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+    }
+}
+
+private fun formatSec(sec: Int): String {
+    val s = sec.coerceAtLeast(0)
+    return "%d:%02d".format(s / 60, s % 60)
 }

@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import app.poneleplay.local.network.LanNetworkHelper
 import app.poneleplay.tv.data.TvFeed
 import app.poneleplay.tv.data.TvFeedParser
 import app.poneleplay.tv.data.TvLiveDedication
@@ -1104,8 +1105,22 @@ fun NativeTvApp(
                 modifier = Modifier.fillMaxSize()
             )
         } else {
-            val currentFeed = feed
-            if (currentFeed != null) {
+            val rawFeed = feed
+            if (rawFeed != null) {
+                val effectiveClientUrl = if (
+                    operationMode == TvOperationMode.STANDALONE_SERVER &&
+                    (rawFeed.clientUrl.contains("127.0.0.1") || rawFeed.clientUrl.contains("localhost")) &&
+                    !LanNetworkHelper.isLoopbackHost(localServerStatus.lanIp)
+                ) {
+                    "${localServerStatus.lanUrl.trimEnd('/')}/p/${rawFeed.venue.slug.ifBlank { venueSlug }}"
+                } else {
+                    rawFeed.clientUrl
+                }
+                val currentFeed = if (effectiveClientUrl != rawFeed.clientUrl) {
+                    rawFeed.copy(clientUrl = effectiveClientUrl)
+                } else {
+                    rawFeed
+                }
                 TvScreen(
                     feed = currentFeed,
                     mode = screenMode,

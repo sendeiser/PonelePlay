@@ -22,11 +22,13 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -41,6 +43,9 @@ import app.poneleplay.local.service.LocalServerForegroundService
 import app.poneleplay.mobile.ui.EmbeddedPanelScreen
 import app.poneleplay.mobile.ui.MobileTvGuideScreen
 import app.poneleplay.mobile.ui.ServerDashboardScreen
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.json.JSONObject
 
 class MobileServerActivity : ComponentActivity() {
 
@@ -81,10 +86,46 @@ class MobileServerActivity : ComponentActivity() {
             ) {
                 val context = LocalContext.current
                 val lifecycleOwner = LocalLifecycleOwner.current
+                val coroutineScope = rememberCoroutineScope()
                 val serverStatus by LocalServerForegroundService.status.collectAsState()
                 var activeTab by remember { mutableIntStateOf(0) }
                 var rememberedWebView by remember { mutableStateOf<WebView?>(null) }
                 var ignoringBattery by remember { mutableStateOf(checkIgnoringBattery(context)) }
+                var livePlayback by remember { mutableStateOf<MobileLivePlaybackState?>(null) }
+                var openConfigRequested by remember { mutableStateOf(false) }
+
+                LaunchedEffect(serverStatus.running, serverStatus.port) {
+                    if (!serverStatus.running) {
+                        livePlayback = null
+                        return@LaunchedEffect
+                    }
+                    while (true) {
+                        MobilePlaybackClient.fetchLivePlayback(serverStatus.port)?.let { latest ->
+                            livePlayback = latest
+                        }
+                        delay(2000)
+                    }
+                }
+
+                LaunchedEffect(livePlayback?.trackTitle, livePlayback?.isPaused, serverStatus.running) {
+                    while (serverStatus.running && livePlayback?.trackTitle != null && livePlayback?.isPaused == false) {
+                        delay(1000)
+                        livePlayback?.let { cur ->
+                            val nextPos = (cur.positionSeconds + 1.0).coerceAtMost(cur.durationSeconds.toDouble())
+                            livePlayback = cur.copy(positionSeconds = nextPos)
+                        }
+                    }
+                }
+
+                LaunchedEffect(activeTab, openConfigRequested) {
+                    if (activeTab == 1 && openConfigRequested) {
+                        delay(250)
+                        rememberedWebView?.evaluateJavascript("window.openConfigTab && window.openConfigTab();", null)
+                        delay(900)
+                        rememberedWebView?.evaluateJavascript("window.openConfigTab && window.openConfigTab();", null)
+                        openConfigRequested = false
+                    }
+                }
 
                 DisposableEffect(lifecycleOwner) {
                     val observer = LifecycleEventObserver { _, event ->
@@ -155,6 +196,7 @@ class MobileServerActivity : ComponentActivity() {
                             0 -> ServerDashboardScreen(
                                 status = serverStatus,
                                 isIgnoringBatteryOptimizations = ignoringBattery,
+                                livePlayback = livePlayback,
                                 onStartServer = {
                                     LocalServerForegroundService.start(
                                         context = context,
@@ -168,7 +210,19 @@ class MobileServerActivity : ComponentActivity() {
                                 onRefreshNetwork = {
                                     LocalServerForegroundService.refresh(context)
                                 },
-                                onOpenPanelTab = { activeTab = 1 }
+                                onOpenPanelTab = { activeTab = 1 },
+                                onPlaybackCommand = { cmd, payload ->
+                                    val targetSlug = livePlayback?.venueSlug?.ifBlank { serverStatus.venueSlug } ?: serverStatus.venueSlug
+                                    coroutineScope.launch {
+                                        if (MobilePlaybackClient.sendCommand(serverStatus.port, targetSlug, cmd, payload)) {
+                                            MobilePlaybackClient.fetchLivePlayback(serverStatus.port)?.let { livePlayback = it }
+                                        }
+                                    }
+                                },
+                                onOpenSettingsInPanel = {
+                                    openConfigRequested = true
+                                    activeTab = 1
+                                }
                             )
                             1 -> EmbeddedPanelScreen(
                                 status = serverStatus,

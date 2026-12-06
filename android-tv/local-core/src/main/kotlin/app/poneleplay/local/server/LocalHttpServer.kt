@@ -52,8 +52,9 @@ class LocalHttpServer(
     private val assetLoader: (String) -> ByteArray?,
     private val onEqChanged: (AudioEqConfig) -> Unit = {},
     private val onServerEvent: () -> Unit = {},
-    private val appVersion: String = "3.5.2",
-    private val hostPlatform: String = "android-tv"
+    private val appVersion: String = "3.5.3",
+    private val hostPlatform: String = "android-tv",
+    private val lanIpProvider: () -> String = { LanNetworkHelper.detectPreferredLanIp() }
 ) {
     private var engine: EmbeddedServer<*, *>? = null
     @Volatile var boundPort: Int = 3000
@@ -99,10 +100,10 @@ class LocalHttpServer(
                     call.respondJson(
                         JSONObject()
                             .put("ok", true)
-                            .put("versionCode", 18)
-                            .put("versionName", "3.5.2")
+                            .put("versionCode", 19)
+                            .put("versionName", "3.5.3")
                             .put("apkUrl", "https://poneleplay.netlify.app/tv.apk")
-                            .put("releaseNotes", "Android TV v3.5.2: cliente invitado completo (Bar + Fiesta + Pre-Cola + Dedicatorias + Mi Mesa + WebSocket en vivo).")
+                            .put("releaseNotes", "Android TV v3.5.3: corrige URL QR 127.0.0.1 en TV Autónoma y agrega controles completos de reproducción y configuración.")
                             .put("mandatory", false)
                     )
                 }
@@ -121,7 +122,7 @@ class LocalHttpServer(
                 }
 
                 get("/api/local/runtime-info") {
-                    val lanIp = LanNetworkHelper.detectPreferredLanIp()
+                    val lanIp = lanIpProvider()
                     val venue = authService.getPrimaryVenueInfo()
                     val lic = licenseService.getStatus()
                     call.respondJson(JSONObject().apply {
@@ -143,6 +144,33 @@ class LocalHttpServer(
                             put("venueSlug", JSONObject.NULL)
                             put("venueName", JSONObject.NULL)
                         }
+                    })
+                }
+
+                get("/api/local/live-playback") {
+                    val isLoopback = LanNetworkHelper.isLoopbackHost(call.request.local.remoteHost)
+                    if (!isLoopback && resolveSession(call) == null) {
+                        call.respondError(401, "UNAUTHORIZED", "Sesión de cabina requerida.")
+                        return@get
+                    }
+                    val venue = authService.getPrimaryVenueInfo()
+                    if (!authService.isSetupCompleted() || venue == null) {
+                        call.respondJson(JSONObject().put("ok", true).put("setupCompleted", false))
+                        return@get
+                    }
+                    val slug = venue.first
+                    val feed = repo.buildTvFeedJson(slug, requestBaseUrl(call), boundPort)
+                    call.respondJson(JSONObject().apply {
+                        put("ok", true)
+                        put("setupCompleted", true)
+                        put("venueSlug", slug)
+                        put("venueName", venue.second)
+                        put("isOpen", feed.optBoolean("isOpen", true))
+                        put("nowPlaying", feed.opt("nowPlaying") ?: JSONObject.NULL)
+                        put("playback", feed.optJSONObject("playback") ?: JSONObject())
+                        put("queueCount", feed.optJSONArray("queue")?.length() ?: 0)
+                        put("proposalsCount", feed.optJSONArray("proposals")?.length() ?: 0)
+                        put("partyConfig", feed.optJSONObject("partyConfig") ?: JSONObject())
                     })
                 }
 
@@ -428,6 +456,43 @@ class LocalHttpServer(
                         )
                         call.respondJson(created)
                     } catch (ex: LocalVenueException) {
+                        call.respondError(ex.statusCode, ex.code, ex.message)
+                    }
+                }
+
+                get("/api/panel/settings/{slug}") {
+                    requireOperator(call) ?: return@get
+                    val slug = call.parameters["slug"].orEmpty()
+                    try {
+                        call.respondJson(repo.getVenueSettings(slug))
+                    } catch (ex: LocalVenueException) {
+                        call.respondError(ex.statusCode, ex.code, ex.message)
+                    }
+                }
+
+                post("/api/panel/settings/{slug}") {
+                    val session = requireOperator(call) ?: return@post
+                    val slug = call.parameters["slug"].orEmpty()
+                    try {
+                        val body = JSONObject(call.receiveText())
+                        val updated = repo.updateVenueSettings(slug, body)
+                        val newPin = body.optString("staffPin", "").trim()
+                        if (newPin.isNotEmpty()) {
+                            authService.updateStaffPin(session.venueId, newPin)
+                        }
+                        onServerEvent()
+                        val feed = repo.buildTvFeedJson(slug, requestBaseUrl(call), boundPort)
+                        val anchor = repo.buildAnchorJson(slug)
+                        val disp = updated.optJSONObject("displayConfig")
+                        CoroutineScope(Dispatchers.IO).launch {
+                            if (disp != null) syncEngine.broadcastDisplayConfig(slug, disp)
+                            syncEngine.broadcastAnchor(slug, anchor, forceSeek = false)
+                            syncEngine.broadcastTvFeed(slug, feed)
+                        }
+                        call.respondJson(updated)
+                    } catch (ex: LocalVenueException) {
+                        call.respondError(ex.statusCode, ex.code, ex.message)
+                    } catch (ex: LocalAuthException) {
                         call.respondError(ex.statusCode, ex.code, ex.message)
                     }
                 }
@@ -742,7 +807,7 @@ class LocalHttpServer(
                         initialRole = call.request.queryParameters["role"] ?: "tv",
                         initialClientId = call.request.queryParameters["clientId"] ?: MachineIdProvider.randomTokenHex(6),
                         initialDeviceId = call.request.queryParameters["deviceId"],
-                        baseUrl = "http://${LanNetworkHelper.detectPreferredLanIp()}:$boundPort"
+                        baseUrl = "http://${lanIpProvider()}:$boundPort"
                     )
                 }
 
@@ -752,7 +817,7 @@ class LocalHttpServer(
                         initialRole = call.request.queryParameters["role"] ?: "tv",
                         initialClientId = call.request.queryParameters["clientId"] ?: MachineIdProvider.randomTokenHex(6),
                         initialDeviceId = call.request.queryParameters["deviceId"],
-                        baseUrl = "http://${LanNetworkHelper.detectPreferredLanIp()}:$boundPort"
+                        baseUrl = "http://${lanIpProvider()}:$boundPort"
                     )
                 }
             }
@@ -896,8 +961,8 @@ class LocalHttpServer(
     }
 
     private fun requestBaseUrl(call: ApplicationCall): String {
-        val h = call.request.host()
-        val cleanHost = if (h.isBlank() || h == "0.0.0.0") LanNetworkHelper.detectPreferredLanIp() else h
+        val rawHost = call.request.host().trim()
+        val cleanHost = if (LanNetworkHelper.isLoopbackHost(rawHost)) lanIpProvider() else rawHost
         return "http://$cleanHost:$boundPort"
     }
 

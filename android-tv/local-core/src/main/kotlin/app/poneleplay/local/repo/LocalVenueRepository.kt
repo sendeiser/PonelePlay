@@ -290,6 +290,7 @@ class LocalVenueRepository(
         } else null
         val liveDedOut = cfg.optJSONObject("liveDedication")
 
+        val vs = loadVenueSettingsKv(venueId)
         return JSONObject().apply {
             put("ok", true)
             put("venue", JSONObject().apply {
@@ -297,6 +298,7 @@ class LocalVenueRepository(
                 put("name", venue.reqStr("name"))
                 put("slug", venue.reqStr("slug"))
                 put("venueType", cfg.optString("venueType", "bar"))
+                putNullableStr("joinMessage", vs.optString("joinMessage", "").takeIf { it.isNotBlank() })
             })
             put("partyConfig", publicCfg)
             put("effectiveThreshold", effectiveThreshold)
@@ -383,6 +385,21 @@ class LocalVenueRepository(
                 }
                 "seek" -> {
                     val target = payload.optDouble("seconds", 0.0).coerceAtLeast(0.0)
+                    seekSeq += 1L
+                    forceSeek = true
+                    nextTrackJson?.put("positionSeconds", Math.round(target * 100.0) / 100.0)
+                    nextTrackJson?.put("anchorTimestampMs", nowMs)
+                }
+                "restart" -> {
+                    seekSeq += 1L
+                    forceSeek = true
+                    nextTrackJson?.put("positionSeconds", 0.0)
+                    nextTrackJson?.put("anchorTimestampMs", nowMs)
+                }
+                "seek_delta" -> {
+                    val delta = payload.optDouble("deltaSeconds", 0.0)
+                    val maxDur = (nextTrackJson?.optInt("durationSeconds", 210) ?: 210).toDouble()
+                    val target = (livePos + delta).coerceIn(0.0, maxDur)
                     seekSeq += 1L
                     forceSeek = true
                     nextTrackJson?.put("positionSeconds", Math.round(target * 100.0) / 100.0)
@@ -879,12 +896,14 @@ class LocalVenueRepository(
             }
         }
 
+        val vs = loadVenueSettingsKv(venueId)
+        val barMaxProp = vs.optInt("maxProposalsPerParticipant", 5).coerceIn(1, 100)
         feed.put("participant", JSONObject().apply {
             put("id", participantId)
             put("displayName", participant.reqStr("display_name", "Invitado"))
             put("credits", participant.intVal("credits", 0))
             put("proposalsUsed", proposalsUsed)
-            put("maxProposals", if (venueType == "party") 99 else 5)
+            put("maxProposals", if (venueType == "party") 99 else barMaxProp)
             put("turboCooldownLeft", turboLeft)
             put("myVotedItemIds", JSONArray(votedIds.toList()))
         })
@@ -1482,6 +1501,106 @@ class LocalVenueRepository(
     }
 
     private fun JSONObject.reqStringOrEmpty(key: String): String = optString(key, "")
+
+    // ==================== VENUE SETTINGS ====================
+
+    private fun loadVenueSettingsKv(venueId: String): JSONObject {
+        val raw = driver.queryOne(
+            "SELECT value FROM local_app_kv WHERE key = ?",
+            listOf("venue_settings_$venueId")
+        )?.str("value")
+        val obj = if (!raw.isNullOrBlank()) {
+            try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+        } else JSONObject()
+        if (!obj.has("joinMessage")) obj.put("joinMessage", "")
+        if (!obj.has("explicitFilterEnabled")) obj.put("explicitFilterEnabled", true)
+        if (!obj.has("explicitKeywords")) obj.put("explicitKeywords", "gemidos, insultos, contenido inapropiado")
+        if (!obj.has("maxSongDurationSeconds")) obj.put("maxSongDurationSeconds", 480)
+        if (!obj.has("maxProposalsPerParticipant")) obj.put("maxProposalsPerParticipant", 5)
+        if (!obj.has("maxQueueSize")) obj.put("maxQueueSize", 30)
+        if (!obj.has("votingRoundsEnabled")) obj.put("votingRoundsEnabled", true)
+        if (!obj.has("votingRoundSeconds")) obj.put("votingRoundSeconds", 180)
+        return obj
+    }
+
+    fun getVenueSettings(slug: String, nowMs: Long = System.currentTimeMillis()): JSONObject {
+        val venue = getVenueBySlug(slug) ?: throw LocalVenueException(404, "VENUE_NOT_FOUND", "Local no encontrado.")
+        val venueId = venue.reqStr("id")
+        val vs = loadVenueSettingsKv(venueId)
+        val partyCfg = parsePartyConfig(venue, nowMs).apply {
+            remove("activeDuel")
+            remove("activeRoulette")
+            remove("activeSkipVote")
+            remove("liveDedication")
+        }
+        val playRow = getOrCreatePlaybackRow(venueId, nowMs)
+        val displayCfg = buildDisplayConfigJson(playRow)
+        val eq = getEqConfig().toJson()
+        return JSONObject().apply {
+            put("ok", true)
+            put("venue", JSONObject().apply {
+                put("id", venueId)
+                put("name", venue.reqStr("name"))
+                put("slug", venue.reqStr("slug"))
+                put("venueType", partyCfg.optString("venueType", "bar"))
+                put("joinMessage", vs.optString("joinMessage", ""))
+            })
+            put("settings", vs)
+            put("partyConfig", partyCfg)
+            put("displayConfig", displayCfg)
+            put("eq", eq)
+        }
+    }
+
+    fun updateVenueSettings(slug: String, patch: JSONObject, nowMs: Long = System.currentTimeMillis()): JSONObject {
+        val venue = getVenueBySlug(slug) ?: throw LocalVenueException(404, "VENUE_NOT_FOUND", "Local no encontrado.")
+        val venueId = venue.reqStr("id")
+        val nowIso = Instant.ofEpochMilli(nowMs).toString()
+
+        val newName = patch.optString("venueName", "").trim()
+        if (newName.isNotEmpty()) {
+            if (newName.length < 2) {
+                throw LocalVenueException(400, "INVALID_NAME", "El nombre debe tener al menos 2 caracteres.")
+            }
+            driver.exec("UPDATE venues SET name = ? WHERE id = ?", listOf(newName.take(60), venueId))
+        }
+
+        val vs = loadVenueSettingsKv(venueId)
+        val settingsObj = patch.optJSONObject("settings") ?: patch
+        if (settingsObj.has("joinMessage")) {
+            vs.put("joinMessage", settingsObj.optString("joinMessage", "").trim().take(180))
+        }
+        if (settingsObj.has("explicitFilterEnabled")) {
+            vs.put("explicitFilterEnabled", settingsObj.optBoolean("explicitFilterEnabled", true))
+        }
+        if (settingsObj.has("explicitKeywords")) {
+            vs.put("explicitKeywords", settingsObj.optString("explicitKeywords", "").trim().take(500))
+        }
+        if (settingsObj.has("maxSongDurationSeconds")) {
+            vs.put("maxSongDurationSeconds", settingsObj.optInt("maxSongDurationSeconds", 480).coerceIn(60, 1200))
+        }
+        if (settingsObj.has("maxProposalsPerParticipant")) {
+            vs.put("maxProposalsPerParticipant", settingsObj.optInt("maxProposalsPerParticipant", 5).coerceIn(1, 100))
+        }
+        if (settingsObj.has("maxQueueSize")) {
+            vs.put("maxQueueSize", settingsObj.optInt("maxQueueSize", 30).coerceIn(5, 200))
+        }
+        if (settingsObj.has("votingRoundsEnabled")) {
+            vs.put("votingRoundsEnabled", settingsObj.optBoolean("votingRoundsEnabled", true))
+        }
+        if (settingsObj.has("votingRoundSeconds")) {
+            vs.put("votingRoundSeconds", settingsObj.optInt("votingRoundSeconds", 180).coerceIn(30, 600))
+        }
+
+        driver.exec(
+            "INSERT OR REPLACE INTO local_app_kv (key, value, updated_at) VALUES (?, ?, ?)",
+            listOf("venue_settings_$venueId", vs.toString(), nowIso)
+        )
+
+        patch.optJSONObject("partyConfig")?.let { updatePartyConfig(slug, it, nowMs) }
+        patch.optJSONObject("displayConfig")?.let { updateDisplayConfig(slug, it, nowMs) }
+        return getVenueSettings(slug, nowMs)
+    }
 
     // ==================== INTERNAL HELPERS ====================
 

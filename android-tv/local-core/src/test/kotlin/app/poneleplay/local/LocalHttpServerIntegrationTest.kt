@@ -285,10 +285,10 @@ class LocalHttpServerIntegrationTest {
             val opToken = setupRes.getString("token")
             val slug = setupRes.getJSONObject("user").getString("venueSlug")
 
-            // 1. TV version endpoint responds locally with v18
+            // 1. TV version endpoint responds locally with v19
             val (verCode, verJson) = getJson("$base/api/tv/version")
             assertEquals(200, verCode)
-            assertEquals(18, verJson.getInt("versionCode"))
+            assertEquals(19, verJson.getInt("versionCode"))
 
             // 2. Switch to Party Mode with 1-vote skip threshold
             val (cfgCode, cfgJson) = postJson(
@@ -446,6 +446,86 @@ class LocalHttpServerIntegrationTest {
             assertEquals(1, gFeedAfter.getJSONArray("queue").length())
             assertEquals(0, gFeedAfter.getJSONArray("proposals").length())
             assertTrue(gFeedAfter.getJSONArray("queue").getJSONObject(0).getBoolean("myVote"))
+        } finally {
+            server.stop()
+            driver.close()
+        }
+    }
+
+    @Test
+    fun loopbackRequestResolvesLanIpClientUrlAndSettingsAndPlaybackControlsWork() {
+        val driver = JdbcSqliteDriver()
+        val license = LocalLicenseService(driver, "9".repeat(64)).apply { ensureInitialized() }
+        val auth = LocalAuthService(driver)
+        val repo = LocalVenueRepository(driver, license)
+        val sync = LocalSyncRoomEngine()
+        val yt = YouTubeSearchService(driver)
+
+        val server = LocalHttpServer(
+            authService = auth,
+            licenseService = license,
+            repo = repo,
+            youtubeSearch = yt,
+            syncEngine = sync,
+            assetLoader = { path -> "<html><body>$path</body></html>".toByteArray() },
+            lanIpProvider = { "192.168.100.25" }
+        )
+
+        val port = server.start(preferredPorts = emptyList(), bindPort = null)
+        assertTrue(port > 0)
+        val base = "http://127.0.0.1:$port"
+
+        try {
+            val (_, setupRes) = postJson(
+                "$base/api/local/auth",
+                JSONObject()
+                    .put("action", "setup")
+                    .put("venueName", "Bar Test Loopback")
+                    .put("email", "loop@local.com")
+                    .put("password", "secret1234")
+                    .put("staffPin", "1234")
+            )
+            val opToken = setupRes.getString("token")
+            val slug = setupRes.getJSONObject("user").getString("venueSlug")
+
+            // 1. Calling via 127.0.0.1 resolves clientUrl with LAN IP 192.168.100.25 (never 127.0.0.1)
+            val (feedCode, feedJson) = getJson("$base/api/tv/$slug")
+            assertEquals(200, feedCode)
+            assertEquals("http://192.168.100.25:$port/p/$slug", feedJson.getString("clientUrl"))
+
+            // 2. Play track + test seek, seek_delta, restart & /api/local/live-playback
+            val trk = JSONObject().put("title", "Persiana Americana").put("artist", "Soda Stereo").put("youtubeVideoId", "soda9999999").put("durationSeconds", 260)
+            assertEquals(200, postJson("$base/api/playback/command", JSONObject().put("slug", slug).put("command", "play_now").put("payload", JSONObject().put("track", trk)), opToken).first)
+            assertEquals(200, postJson("$base/api/playback/command", JSONObject().put("slug", slug).put("command", "seek").put("payload", JSONObject().put("seconds", 50)), opToken).first)
+            assertEquals(200, postJson("$base/api/playback/command", JSONObject().put("slug", slug).put("command", "seek_delta").put("payload", JSONObject().put("deltaSeconds", 10)), opToken).first)
+
+            val (lpCode, lpJson) = getJson("$base/api/local/live-playback")
+            assertEquals(200, lpCode)
+            assertTrue(lpJson.getBoolean("setupCompleted"))
+            assertEquals("Persiana Americana", lpJson.getJSONObject("nowPlaying").getString("title"))
+            assertTrue(lpJson.getJSONObject("playback").getDouble("positionSeconds") >= 59.0)
+
+            assertEquals(200, postJson("$base/api/playback/command", JSONObject().put("slug", slug).put("command", "restart"), opToken).first)
+            val (_, lpAfterRestart) = getJson("$base/api/local/live-playback")
+            assertTrue(lpAfterRestart.getJSONObject("playback").getDouble("positionSeconds") < 5.0)
+
+            // 3. Complete Settings update (name, joinMessage, maxProposalsPerParticipant, staffPin)
+            val (setCode, setJson) = postJson(
+                "$base/api/panel/settings/$slug",
+                JSONObject()
+                    .put("venueName", "Bar Actualizado")
+                    .put("staffPin", "5678")
+                    .put("settings", JSONObject().put("joinMessage", "Hola VIP").put("maxProposalsPerParticipant", 9)),
+                opToken
+            )
+            assertEquals(200, setCode)
+            assertEquals("Bar Actualizado", setJson.getJSONObject("venue").getString("name"))
+            assertEquals("Hola VIP", setJson.getJSONObject("venue").getString("joinMessage"))
+            assertEquals(9, setJson.getJSONObject("settings").getInt("maxProposalsPerParticipant"))
+
+            // Verify new Staff PIN works
+            val (pinLoginCode, _) = postJson("$base/api/local/auth", JSONObject().put("action", "login_staff").put("pin", "5678"))
+            assertEquals(200, pinLoginCode)
         } finally {
             server.stop()
             driver.close()
