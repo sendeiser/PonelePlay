@@ -34,11 +34,15 @@ fun TvSettingsDialog(
     manualLanHost: String = "",
     isScanningLan: Boolean = false,
     lanScanStatusText: String? = null,
+    operationMode: TvOperationMode = TvOperationMode.LOCAL_CLIENT,
+    standalonePanelUrl: String = "",
     onToggleMode: () -> Unit,
     onToggleMute: () -> Unit,
     onAutoScanLan: () -> Unit = {},
     onSaveManualLanHost: (String) -> Unit = {},
     onForceReconnectSync: () -> Unit = {},
+    onShowStandalonePanelQr: () -> Unit = {},
+    onSwitchOperationMode: () -> Unit = {},
     onUnpair: () -> Unit,
     onCheckUpdates: () -> Unit,
     onReload: () -> Unit,
@@ -298,7 +302,25 @@ fun TvSettingsDialog(
                     }
                 }
 
-                // Unpair / PIN Linking Button
+                // Unpair / PIN Linking & Mode Switching Buttons
+                if (operationMode == TvOperationMode.STANDALONE_SERVER && standalonePanelUrl.isNotBlank()) {
+                    TVButton(
+                        text = "📱 Ver QR del Panel Cabina ($standalonePanelUrl)",
+                        onClick = onShowStandalonePanelQr,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                TVButton(
+                    text = if (operationMode == TvOperationMode.STANDALONE_SERVER) {
+                        "🔀 Modo: TV Autónoma (Clic para cambiar a Pantalla Solo Local)"
+                    } else {
+                        "🔀 Modo: Pantalla Solo Local (Clic para cambiar de modo)"
+                    },
+                    onClick = onSwitchOperationMode,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
                 TVButton(
                     text = "🔑 Desvincular Pantalla / Vincular con otra Cabina",
                     onClick = onUnpair,

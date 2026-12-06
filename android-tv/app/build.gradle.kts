@@ -11,8 +11,8 @@ android {
     applicationId = "app.poneleplay.tv"
     minSdk = 24
     targetSdk = 36
-    versionCode = 15
-    versionName = "3.4.1"
+    versionCode = 16
+    versionName = "3.5.0"
   }
 
   buildTypes {
@@ -36,6 +36,11 @@ android {
   packaging {
     resources {
       excludes += "/META-INF/{AL2.0,LGPL2.1}"
+      excludes += "META-INF/INDEX.LIST"
+      excludes += "META-INF/io.netty.versions.properties"
+      excludes += "META-INF/LICENSE*"
+      excludes += "META-INF/NOTICE*"
+      excludes += "META-INF/versions/**"
     }
   }
 }
@@ -45,6 +50,7 @@ kotlin {
 }
 
 dependencies {
+  implementation(project(":local-core"))
   val composeBom = platform(libs.androidx.compose.bom)
   implementation(composeBom)
   androidTestImplementation(composeBom)

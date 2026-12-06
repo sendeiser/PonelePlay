@@ -51,10 +51,16 @@ import app.poneleplay.tv.sync.TvSyncListener
 import app.poneleplay.tv.sync.TvSyncSocketClient
 import app.poneleplay.tv.sync.resolveEffectiveCloudWsBaseUrl
 import app.poneleplay.tv.sync.resolveEffectiveServerUrl
+import app.poneleplay.local.service.LocalServerForegroundService
+import app.poneleplay.local.service.LocalServerStatus
+import app.poneleplay.tv.ui.TvLocalClientWaitingScreen
+import app.poneleplay.tv.ui.TvModeSelectionScreen
+import app.poneleplay.tv.ui.TvOperationMode
 import app.poneleplay.tv.ui.TvPairingScreen
 import app.poneleplay.tv.ui.TvScreen
 import app.poneleplay.tv.ui.TvScreenMode
 import app.poneleplay.tv.ui.TvSettingsDialog
+import app.poneleplay.tv.ui.TvStandaloneSetupScreen
 import app.poneleplay.tv.ui.TvUpdateDialog
 import app.poneleplay.tv.ui.UpdateDialogState
 import app.poneleplay.tv.ui.VideoPlayerController
@@ -356,14 +362,31 @@ fun NativeTvApp(
     onDisplayConfig: (String) -> Unit,
     onExitApp: () -> Unit
 ) {
-    val defaultCloudServerUrl = "https://poneleplay.netlify.app"
-    val defaultCloudWsUrl = "wss://poneleplay-sync.martinsgons709.workers.dev"
-    var discoveredLanHub by remember { mutableStateOf<DiscoveredLanHub?>(null) }
-    val serverUrl = remember(discoveredLanHub) {
-        resolveEffectiveServerUrl(discoveredLanHub, defaultCloudServerUrl)
+    var operationMode by remember {
+        mutableStateOf(TvOperationMode.fromStored(prefs.getString("tv_operation_mode", null)))
     }
+    var showStandaloneQrOverlay by remember { mutableStateOf(false) }
+    val localServerStatus by LocalServerForegroundService.status.collectAsState()
+
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+
+    LaunchedEffect(operationMode) {
+        if (operationMode == TvOperationMode.STANDALONE_SERVER) {
+            LocalServerForegroundService.start(context)
+        } else if (operationMode == TvOperationMode.LOCAL_CLIENT) {
+            LocalServerForegroundService.stop(context)
+        }
+    }
+
+    var discoveredLanHub by remember { mutableStateOf<DiscoveredLanHub?>(null) }
+    val serverUrl = remember(operationMode, localServerStatus.running, localServerStatus.port, discoveredLanHub) {
+        when (operationMode) {
+            TvOperationMode.STANDALONE_SERVER -> "http://127.0.0.1:${localServerStatus.port}"
+            TvOperationMode.LOCAL_CLIENT -> discoveredLanHub?.toHttpBaseUrl() ?: ""
+            TvOperationMode.UNSELECTED -> ""
+        }
+    }
 
     val currentVersionCode = remember {
         try {
@@ -431,10 +454,12 @@ fun NativeTvApp(
         }
     }
 
-    // Auto-check for updates 4 seconds after app launch in background
-    LaunchedEffect(serverUrl) {
-        delay(4000)
-        performCheckUpdates(manual = false)
+    // Auto-check for updates only in LOCAL_CLIENT when connected to an external LAN server (never hits cloud or localhost standalone)
+    LaunchedEffect(operationMode, serverUrl) {
+        if (operationMode == TvOperationMode.LOCAL_CLIENT && serverUrl.isNotBlank()) {
+            delay(4000)
+            performCheckUpdates(manual = false)
+        }
     }
 
     var venueSlug by remember {
@@ -462,12 +487,7 @@ fun NativeTvApp(
 
     var manualLanHost by remember { mutableStateOf(prefs.getString("lan_hub_host", "") ?: "") }
     var savedAutoLanHost by remember { mutableStateOf(prefs.getString("last_auto_lan_host", "") ?: "") }
-    var cachedCloudWsUrl by remember {
-        mutableStateOf(
-            prefs.getString("cloud_sync_ws_url", "wss://poneleplay-sync.martinsgons709.workers.dev")
-                ?: "wss://poneleplay-sync.martinsgons709.workers.dev"
-        )
-    }
+    var cachedCloudWsUrl by remember { mutableStateOf("") }
     var cachedLanPort by remember { mutableStateOf(prefs.getInt("lan_hub_port", 3000).takeIf { it > 0 } ?: 3000) }
     var syncStatus by remember { mutableStateOf(SyncStatusState()) }
     var liveAnchor by remember { mutableStateOf<SyncAnchorData?>(null) }
@@ -766,7 +786,32 @@ fun NativeTvApp(
         client
     }
 
-    LaunchedEffect(lanDiscovery) {
+    LaunchedEffect(operationMode, localServerStatus.running, localServerStatus.setupCompleted, localServerStatus.venueSlug, localServerStatus.port) {
+        if (operationMode == TvOperationMode.STANDALONE_SERVER &&
+            localServerStatus.running &&
+            localServerStatus.setupCompleted &&
+            localServerStatus.venueSlug.isNotBlank()
+        ) {
+            discoveredLanHub = DiscoveredLanHub(
+                host = "127.0.0.1",
+                port = localServerStatus.port,
+                serviceName = "PonelePlay Local TV",
+                mode = "local",
+                version = "3.5.0"
+            )
+            if (venueSlug != localServerStatus.venueSlug || !isPaired) {
+                venueSlug = localServerStatus.venueSlug
+                isPaired = true
+                prefs.edit()
+                    .putBoolean("is_tv_paired", true)
+                    .putString("venue_slug", localServerStatus.venueSlug)
+                    .apply()
+            }
+        }
+    }
+
+    LaunchedEffect(operationMode, lanDiscovery) {
+        if (operationMode != TvOperationMode.LOCAL_CLIENT) return@LaunchedEffect
         lanDiscovery.start()
         // Immediately probe saved/manual LAN hosts first, then fall back to full /24 subnet scan
         val autoScanJob = launch {
@@ -839,15 +884,32 @@ fun NativeTvApp(
         }
     }
 
-    LaunchedEffect(isPaired, venueSlug, manualLanHost, discoveredLanHub, cachedLanPort, cachedCloudWsUrl, savedAutoLanHost) {
-        if (!isPaired || venueSlug.isBlank()) {
+    LaunchedEffect(operationMode, isPaired, venueSlug, manualLanHost, discoveredLanHub, cachedLanPort, savedAutoLanHost, localServerStatus.running, localServerStatus.port) {
+        if (operationMode == TvOperationMode.UNSELECTED || !isPaired || venueSlug.isBlank()) {
             syncClient.stop()
             return@LaunchedEffect
         }
-        val effectiveCloudWsUrl = resolveEffectiveCloudWsBaseUrl(
-            discoveredHub = discoveredLanHub,
-            cloudWsFallbackUrl = cachedCloudWsUrl.ifBlank { defaultCloudWsUrl }
-        )
+        if (operationMode == TvOperationMode.STANDALONE_SERVER) {
+            if (!localServerStatus.running) {
+                syncClient.stop()
+                return@LaunchedEffect
+            }
+            syncClient.configure(
+                slug = venueSlug,
+                deviceId = "standalone-tv",
+                manualLanHost = "127.0.0.1:${localServerStatus.port}",
+                discoveredLanHost = "127.0.0.1",
+                discoveredLanPort = localServerStatus.port,
+                defaultLanPort = localServerStatus.port,
+                cloudWsBaseUrl = "",
+                savedAutoLanHost = null
+            )
+            return@LaunchedEffect
+        }
+        if (discoveredLanHub == null && manualLanHost.isBlank() && savedAutoLanHost.isBlank()) {
+            syncClient.stop()
+            return@LaunchedEffect
+        }
         syncClient.configure(
             slug = venueSlug,
             deviceId = prefs.getString("tv_device_id", "") ?: "",
@@ -855,17 +917,12 @@ fun NativeTvApp(
             discoveredLanHost = discoveredLanHub?.host,
             discoveredLanPort = discoveredLanHub?.port ?: cachedLanPort,
             defaultLanPort = cachedLanPort,
-            cloudWsBaseUrl = effectiveCloudWsUrl,
+            cloudWsBaseUrl = "",
             savedAutoLanHost = savedAutoLanHost.ifBlank { null }
         )
     }
 
-    val useLegacySupabaseWs = !syncStatus.connected &&
-        discoveredLanHub?.isLocalMode != true &&
-        manualLanHost.isBlank() &&
-        discoveredLanHub == null &&
-        savedAutoLanHost.isBlank() &&
-        cachedCloudWsUrl.isBlank()
+    val useLegacySupabaseWs = false
 
     // Intercept Back button
     BackHandler(enabled = true) {
@@ -877,8 +934,10 @@ fun NativeTvApp(
     }
 
     // Background Telemetry Poller: fast only during bootstrap/fallback; slows to 60s when WS Sync is live
-    LaunchedEffect(serverUrl, venueSlug, isPaired, manualRefreshTick) {
-        if (!isPaired || venueSlug.isBlank()) return@LaunchedEffect
+    LaunchedEffect(operationMode, serverUrl, venueSlug, isPaired, manualRefreshTick) {
+        if (operationMode == TvOperationMode.UNSELECTED || serverUrl.isBlank() || !isPaired || venueSlug.isBlank()) {
+            return@LaunchedEffect
+        }
 
         isLoading = feed == null
         while (isActive) {
@@ -935,7 +994,96 @@ fun NativeTvApp(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        if (!isPaired || venueSlug.isBlank()) {
+        if (operationMode == TvOperationMode.UNSELECTED) {
+            TvModeSelectionScreen(
+                onSelectMode = { chosen ->
+                    operationMode = chosen
+                    prefs.edit().putString("tv_operation_mode", chosen.name).apply()
+                    feed = null
+                    liveAnchor = null
+                    showStandaloneQrOverlay = false
+                    if (chosen == TvOperationMode.LOCAL_CLIENT) {
+                        discoveredLanHub = null
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        } else if (operationMode == TvOperationMode.STANDALONE_SERVER && (!localServerStatus.setupCompleted || showStandaloneQrOverlay)) {
+            TvStandaloneSetupScreen(
+                serverStatus = localServerStatus,
+                isOverlayAfterSetup = localServerStatus.setupCompleted && showStandaloneQrOverlay,
+                onContinueToPlayer = { showStandaloneQrOverlay = false },
+                onOpenSettings = onOpenSettings,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else if (operationMode == TvOperationMode.LOCAL_CLIENT && serverUrl.isBlank()) {
+            TvLocalClientWaitingScreen(
+                manualLanHost = manualLanHost,
+                isScanningLan = isScanningLan,
+                lanScanStatusText = lanScanStatusText,
+                onAutoScanLan = {
+                    if (!isScanningLan) {
+                        coroutineScope.launch {
+                            isScanningLan = true
+                            lanScanStatusText = "Buscando servidor local en tu Wi-Fi..."
+                            val priority = buildList {
+                                if (manualLanHost.isNotBlank()) add(manualLanHost)
+                                if (savedAutoLanHost.isNotBlank()) add(savedAutoLanHost)
+                            }
+                            val found = lanDiscovery.scanLocalSubnetForLanHub(
+                                priorityHosts = priority,
+                                port = 3000,
+                                fallbackPorts = buildSubnetFallbackPorts(cachedLanPort, listOf(3000, 3001, 3002, 4321))
+                            )
+                            isScanningLan = false
+                            if (found != null) {
+                                val label = "${found.host}:${found.port}"
+                                savedAutoLanHost = label
+                                prefs.edit().putString("last_auto_lan_host", label).apply()
+                                discoveredLanHub = found
+                                lanScanStatusText = "✅ Servidor encontrado en $label"
+                            } else {
+                                lanScanStatusText = "No se detectó PonelePlay en el Wi-Fi. Ingresá la IP manualmente."
+                            }
+                        }
+                    }
+                },
+                onSaveManualLanHost = { rawIp ->
+                    val cleanIp = rawIp.trim()
+                    manualLanHost = cleanIp
+                    prefs.edit().putString("lan_hub_host", cleanIp).apply()
+                    if (cleanIp.isNotBlank()) {
+                        lanScanStatusText = "Probando $cleanIp..."
+                        coroutineScope.launch {
+                            val found = withContext(Dispatchers.IO) {
+                                val parsed = SyncClockEstimator.normalizeLanHostAndPort(cleanIp, 3000) ?: return@withContext null
+                                var match: DiscoveredLanHub? = null
+                                for (p in listOf(parsed.second, 3000, 3001, 4321).distinct()) {
+                                    match = lanDiscovery.probeLanHost(parsed.first, p, 800)
+                                    if (match != null) break
+                                }
+                                match
+                            }
+                            if (found != null) {
+                                val label = "${found.host}:${found.port}"
+                                savedAutoLanHost = label
+                                prefs.edit().putString("last_auto_lan_host", label).apply()
+                                discoveredLanHub = found
+                                lanScanStatusText = "✅ Conectado a $label"
+                            } else {
+                                lanScanStatusText = "⚠️ No respondió PonelePlay en $cleanIp"
+                            }
+                        }
+                    }
+                },
+                onSwitchToStandalone = {
+                    operationMode = TvOperationMode.STANDALONE_SERVER
+                    prefs.edit().putString("tv_operation_mode", TvOperationMode.STANDALONE_SERVER.name).apply()
+                },
+                onOpenSettings = onOpenSettings,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else if (!isPaired || venueSlug.isBlank()) {
             TvPairingScreen(
                 serverUrl = serverUrl,
                 venueSlug = venueSlug,
@@ -1091,8 +1239,24 @@ fun NativeTvApp(
             manualLanHost = manualLanHost,
             isScanningLan = isScanningLan,
             lanScanStatusText = lanScanStatusText,
+            operationMode = operationMode,
+            standalonePanelUrl = "${localServerStatus.lanUrl.trimEnd('/')}/panel",
             onToggleMode = onToggleMode,
             onToggleMute = onToggleMute,
+            onShowStandalonePanelQr = {
+                showStandaloneQrOverlay = true
+                onDismissSettings()
+            },
+            onSwitchOperationMode = {
+                operationMode = TvOperationMode.UNSELECTED
+                prefs.edit().remove("tv_operation_mode").apply()
+                showStandaloneQrOverlay = false
+                feed = null
+                liveAnchor = null
+                isPaired = false
+                venueSlug = ""
+                onDismissSettings()
+            },
             onAutoScanLan = {
                 if (!isScanningLan) {
                     coroutineScope.launch {

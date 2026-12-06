@@ -17,13 +17,13 @@ export async function GET(req: NextRequest) {
   return NextResponse.json(
     {
       ok: true,
-      versionCode: 15,
-      versionName: "3.4.1",
+      versionCode: 16,
+      versionName: "3.5.0",
       apkUrl,
       releaseNotes:
-        "Mejora de vinculación LAN en Android TV: prioriza puerto local :3000 de PonelePlay Desktop, valida IP manual al instante y actualiza el panel local.",
+        "Android TV v3.5.0 Solo Local Dual: TV Autónoma Todo-en-Uno (servidor local Ktor + SQLite + QR /panel sin PC) y TV Cliente Solo Local (sin fallback a la nube).",
       mandatory: false,
-      publishedAt: "2026-12-06T00:40:00.000Z",
+      publishedAt: "2026-12-06T21:30:00.000Z",
     },
     {
       headers: {

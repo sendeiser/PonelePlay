@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1" />
+<title>PonelePlay — Votá tu música</title>
+<style>
+  :root { --bg:#070a13; --card:#0f1526; --card2:#141c33; --border:#253052; --text:#eef2ff; --muted:#94a3b8; --cyan:#22d3ee; --indigo:#6366f1; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); padding-bottom:28px; }
+  .wrap { max-width:600px; margin:0 auto; padding:14px; display:flex; flex-direction:column; gap:12px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:14px; }
+  .row { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+  .input { width:100%; background:#080c17; border:1px solid var(--border); border-radius:11px; color:var(--text); padding:10px 12px; font-size:14px; outline:none; }
+  .btn { border:1px solid var(--border); background:var(--card2); color:var(--text); border-radius:11px; padding:9px 13px; font-size:13px; font-weight:700; cursor:pointer; }
+  .btn-primary { background:linear-gradient(135deg,var(--indigo),var(--cyan)); color:#060913; border:none; }
+  .item { background:var(--card2); border:1px solid var(--border); border-radius:12px; padding:10px; display:flex; align-items:center; justify-content:space-between; gap:10px; }
+  .muted { color:var(--muted); font-size:12px; }
+  .hidden { display:none !important; }
+  .toast { position:fixed; bottom:14px; left:50%; transform:translateX(-50%); background:#11182c; border:1px solid var(--cyan); color:#fff; padding:9px 16px; border-radius:999px; font-size:12px; font-weight:700; display:none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card row">
+    <div>
+      <div style="font-size:18px;font-weight:900;">Ponele<span style="color:var(--cyan)">Play</span></div>
+      <div id="vName" class="muted">Conectando al local...</div>
+    </div>
+    <div id="credBadge" class="btn hidden" style="padding:6px 10px;font-size:12px;">0 créditos</div>
+  </div>
+
+  <div id="joinCard" class="card" style="display:flex;flex-direction:column;gap:10px;">
+    <div style="font-size:16px;font-weight:800;">Sumate a la pista</div>
+    <p class="muted">Escribí tu nombre para votar y pedir canciones en la TV del local.</p>
+    <input id="gName" class="input" placeholder="Tu nombre o apodo" maxlength="28" />
+    <button class="btn btn-primary" onclick="join()">Entrar</button>
+  </div>
+
+  <div id="mainCard" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
+    <div class="card">
+      <div class="muted">SONANDO EN TV</div>
+      <div id="npTitle" style="font-size:15px;font-weight:800;margin-top:3px;">-</div>
+      <div id="npArtist" class="muted">-</div>
+    </div>
+
+    <div class="card" style="display:flex;flex-direction:column;gap:8px;">
+      <div style="font-size:14px;font-weight:800;">Pedir una canción</div>
+      <div class="row">
+        <input id="qInput" class="input" style="flex:1" placeholder="Buscar canción..." onkeydown="if(event.key==='Enter')search()" />
+        <button class="btn btn-primary" onclick="search()">Buscar</button>
+      </div>
+      <input id="dedInput" class="input" placeholder="Dedicatoria opcional para mostrar en TV" maxlength="100" />
+      <label class="muted"><input id="kCheck" type="checkbox" /> Pedir en modo Karaoke</label>
+      <div id="sResults" style="display:flex;flex-direction:column;gap:8px;"></div>
+    </div>
+
+    <div class="card" style="display:flex;flex-direction:column;gap:8px;">
+      <div style="font-size:14px;font-weight:800;">Cola de canciones (votá para subir)</div>
+      <div id="qList" style="display:flex;flex-direction:column;gap:8px;"></div>
+    </div>
+
+    <div class="card" style="display:flex;flex-direction:column;gap:8px;">
+      <div style="font-size:14px;font-weight:800;">Canjear código de créditos</div>
+      <div class="row">
+        <input id="codeInput" class="input" style="flex:1;text-transform:uppercase" placeholder="Código de 6 dígitos" />
+        <button class="btn btn-primary" onclick="redeem()">Canjear</button>
+      </div>
+    </div>
+  </div>
+</div>
+<div id="toast" class="toast"></div>
+<script>
+const slug = location.pathname.split("/").filter(Boolean).pop() || "";
+const tokKey = "pp_guest_" + slug;
+let token = localStorage.getItem(tokKey) || "";
+function toast(m){const e=document.getElementById("toast");e.textContent=m;e.style.display="block";setTimeout(()=>e.style.display="none",2500);}
+function esc(s){return String(s||"").replace(/[&<>"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));}
+async function api(u,o={}){const r=await fetch(u,{headers:{"Content-Type":"application/json"},...o});const j=await r.json();if(!r.ok||j.ok===false)throw new Error(j.error||"Error");return j;}
+
+async function load(){
+  try{
+    const d = await api("/api/guest/"+encodeURIComponent(slug)+(token?("?token="+encodeURIComponent(token)):""));
+    vName.textContent = d.venue?.name || slug;
+    if(d.participant){
+      joinCard.classList.add("hidden"); mainCard.classList.remove("hidden"); credBadge.classList.remove("hidden");
+      credBadge.textContent = d.participant.credits + " créditos";
+    } else {
+      token=""; localStorage.removeItem(tokKey);
+      joinCard.classList.remove("hidden"); mainCard.classList.add("hidden"); credBadge.classList.add("hidden");
+    }
+    npTitle.textContent = d.nowPlaying ? d.nowPlaying.title : "Sin canción activa";
+    npArtist.textContent = d.nowPlaying ? d.nowPlaying.artist : "-";
+    const q=d.queue||[];
+    qList.innerHTML = q.length===0 ? '<div class="muted">Todavía no hay temas en cola</div>' : q.map(it=>`
+      <div class="item">
+        <div style="min-width:0;flex:1"><div style="font-weight:700;font-size:13px">${esc(it.title)}</div><div class="muted">${esc(it.artist)} · ${it.voteCount} votos</div></div>
+        <button class="btn btn-primary" onclick="vote('${it.id}')">▲ Votar</button>
+      </div>`).join("");
+  }catch(e){vName.textContent=e.message;}
+}
+async function join(){
+  try{const r=await api("/api/guest/"+encodeURIComponent(slug)+"/join",{method:"POST",body:JSON.stringify({displayName:gName.value})});token=r.token;localStorage.setItem(tokKey,token);load();}
+  catch(e){toast(e.message);}
+}
+async function vote(id){
+  try{await api("/api/guest/"+encodeURIComponent(slug)+"/vote",{method:"POST",body:JSON.stringify({token,itemId:id})});toast("Voto sumado");load();}
+  catch(e){toast(e.message);}
+}
+async function search(){
+  const q=qInput.value.trim(); if(!q)return;
+  sResults.innerHTML='<div class="muted">Buscando...</div>';
+  try{
+    const r=await api("/api/youtube/search?q="+encodeURIComponent(q));
+    window._res=r.results||[];
+    sResults.innerHTML=window._res.map((t,i)=>`
+      <div class="item">
+        <div style="min-width:0;flex:1"><div style="font-weight:700;font-size:13px">${esc(t.title)}</div><div class="muted">${esc(t.artist)}</div></div>
+        <button class="btn btn-primary" onclick="propose(${i})">+ Pedir</button>
+      </div>`).join("");
+  }catch(e){sResults.innerHTML='<div class="muted">'+esc(e.message)+'</div>';}
+}
+async function propose(i){
+  try{await api("/api/guest/"+encodeURIComponent(slug)+"/propose",{method:"POST",body:JSON.stringify({token,track:window._res[i],dedication:dedInput.value,isKaraoke:kCheck.checked})});dedInput.value="";toast("Tema agregado (-1 crédito)");load();}
+  catch(e){toast(e.message);}
+}
+async function redeem(){
+  try{const r=await api("/api/guest/"+encodeURIComponent(slug)+"/redeem",{method:"POST",body:JSON.stringify({token,code:codeInput.value})});codeInput.value="";toast("+"+r.addedCredits+" créditos");load();}
+  catch(e){toast(e.message);}
+}
+load();
+setInterval(load, 5000);
+</script>
+</body>
+</html>

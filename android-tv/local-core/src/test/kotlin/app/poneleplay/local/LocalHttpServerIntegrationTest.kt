@@ -1,0 +1,177 @@
+package app.poneleplay.local
+
+import app.poneleplay.local.auth.LocalAuthService
+import app.poneleplay.local.license.LocalLicenseService
+import app.poneleplay.local.repo.LocalVenueRepository
+import app.poneleplay.local.server.LocalHttpServer
+import app.poneleplay.local.sync.LocalSyncRoomEngine
+import app.poneleplay.local.youtube.YouTubeSearchService
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+class LocalHttpServerIntegrationTest {
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
+        .build()
+
+    private fun postJson(url: String, json: JSONObject, bearer: String? = null): Pair<Int, JSONObject> {
+        val builder = Request.Builder()
+            .url(url)
+            .post(json.toString().toRequestBody("application/json".toMediaType()))
+        if (!bearer.isNullOrBlank()) {
+            builder.header("Authorization", "Bearer $bearer")
+        }
+        client.newCall(builder.build()).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            return resp.code to JSONObject(body)
+        }
+    }
+
+    private fun getJson(url: String, bearer: String? = null): Pair<Int, JSONObject> {
+        val builder = Request.Builder().url(url).get()
+        if (!bearer.isNullOrBlank()) {
+            builder.header("Authorization", "Bearer $bearer")
+        }
+        client.newCall(builder.build()).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            return resp.code to JSONObject(body)
+        }
+    }
+
+    @Test
+    fun fullStandaloneHttpAndWebSocketLifecycleWorksEndToEnd() {
+        val driver = JdbcSqliteDriver()
+        val license = LocalLicenseService(driver, "c".repeat(64)).apply { ensureInitialized() }
+        val auth = LocalAuthService(driver)
+        val repo = LocalVenueRepository(driver, license)
+        val sync = LocalSyncRoomEngine()
+        val yt = YouTubeSearchService(driver)
+
+        val server = LocalHttpServer(
+            authService = auth,
+            licenseService = license,
+            repo = repo,
+            youtubeSearch = yt,
+            syncEngine = sync,
+            assetLoader = { path -> "<html><body>$path</body></html>".toByteArray() }
+        )
+
+        val port = server.start(preferredPorts = emptyList(), bindPort = null)
+        assertTrue(port > 0)
+        val base = "http://127.0.0.1:$port"
+
+        try {
+            // 1. Runtime-info
+            val (rtCode, rtJson) = getJson("$base/api/local/runtime-info")
+            assertEquals(200, rtCode)
+            assertTrue(rtJson.getBoolean("ok"))
+            assertEquals("local", rtJson.getString("runtime"))
+            assertFalse(rtJson.getBoolean("setupCompleted"))
+
+            // 2. Owner 1-step setup
+            val (setupCode, setupJson) = postJson(
+                "$base/api/local/auth",
+                JSONObject()
+                    .put("action", "setup")
+                    .put("venueName", "Bar Revlov")
+                    .put("email", "admin@revlov.local")
+                    .put("password", "secret123")
+                    .put("staffPin", "4321")
+            )
+            assertEquals(200, setupCode)
+            val opToken = setupJson.getString("token")
+            val slug = setupJson.getJSONObject("user").getString("venueSlug")
+            assertEquals("bar-revlov", slug)
+
+            // 3. Playback enqueue + play_now + skip
+            val track1 = JSONObject()
+                .put("title", "Soy Favela")
+                .put("artist", "La T y La M")
+                .put("youtubeVideoId", "4BXIuQWhrZ8")
+                .put("durationSeconds", 168)
+            val track2 = JSONObject()
+                .put("title", "La Villa")
+                .put("artist", "Ryan Castro")
+                .put("youtubeVideoId", "EochZ-iyrqQ")
+                .put("durationSeconds", 202)
+
+            assertEquals(200, postJson("$base/api/playback/command", JSONObject().put("slug", slug).put("command", "play_now").put("payload", JSONObject().put("track", track1)), opToken).first)
+            assertEquals(200, postJson("$base/api/playback/command", JSONObject().put("slug", slug).put("command", "enqueue").put("payload", JSONObject().put("track", track2)), opToken).first)
+
+            val (feedCode, feedJson) = getJson("$base/api/tv/$slug")
+            assertEquals(200, feedCode)
+            assertEquals("Soy Favela", feedJson.getJSONObject("nowPlaying").getString("title"))
+            assertEquals(1, feedJson.getJSONArray("queue").length())
+            assertTrue(feedJson.getJSONObject("syncConfig").isNull("cloudWsUrl"))
+
+            // Auto-skip moves queue track2 into nowPlaying
+            assertEquals(200, postJson("$base/api/playback/command", JSONObject().put("slug", slug).put("command", "skip")).first)
+            val (_, feedAfterSkip) = getJson("$base/api/tv/$slug")
+            assertEquals("La Villa", feedAfterSkip.getJSONObject("nowPlaying").getString("title"))
+            assertEquals(0, feedAfterSkip.getJSONArray("queue").length())
+
+            // 4. TV pairing & trial_7d 1-TV limit
+            val (_, req1) = postJson("$base/api/tv/pair", JSONObject().put("action", "request").put("slug", slug).put("deviceName", "TV 1"))
+            val pin1 = req1.getString("code")
+            val (conf1Code, _) = postJson("$base/api/tv/pair", JSONObject().put("action", "confirm").put("slug", slug).put("code", pin1), opToken)
+            assertEquals(200, conf1Code)
+            val (_, check1) = postJson("$base/api/tv/pair", JSONObject().put("action", "check").put("code", pin1))
+            assertTrue(check1.getBoolean("paired"))
+
+            val (_, req2) = postJson("$base/api/tv/pair", JSONObject().put("action", "request").put("slug", slug).put("deviceName", "TV 2"))
+            val (conf2Code, conf2Err) = postJson("$base/api/tv/pair", JSONObject().put("action", "confirm").put("slug", slug).put("code", req2.getString("code")), opToken)
+            assertEquals(403, conf2Code)
+            assertEquals("LICENSE_LIMIT_TV", conf2Err.getString("code"))
+
+            // 5. Guest join, propose & vote code redeem
+            val (_, guestRes) = postJson("$base/api/guest/$slug/join", JSONObject().put("displayName", "Tincho"))
+            val gToken = guestRes.getString("token")
+            assertEquals(3, guestRes.getInt("credits"))
+            val (_, propRes) = postJson(
+                "$base/api/guest/$slug/propose",
+                JSONObject().put("token", gToken).put("track", track1).put("dedication", "Para la mesa 4")
+            )
+            assertEquals(2, propRes.getInt("credits"))
+
+            // 6. EQ endpoint enforces +6 dB cap without disclaimer, allows +12 dB once accepted
+            val (_, eqBlocked) = postJson("$base/api/local/eq", JSONObject().put("enabled", true).put("preampDb", 12).put("boostDisclaimerAccepted", false), opToken)
+            assertEquals(6.0, eqBlocked.getJSONObject("eq").getDouble("preampDb"), 0.01)
+
+            val (_, eqAllowed) = postJson("$base/api/local/eq", JSONObject().put("enabled", true).put("preampDb", 12).put("boostDisclaimerAccepted", true), opToken)
+            assertEquals(12.0, eqAllowed.getJSONObject("eq").getDouble("preampDb"), 0.01)
+
+            // 7. WebSocket sync receives room:snapshot + sync:anchor
+            val snapshotLatch = CountDownLatch(1)
+            val wsReq = Request.Builder().url("ws://127.0.0.1:$port/ws/$slug?role=tv&clientId=tv-it-1").build()
+            var receivedSnapshotTitle = ""
+            val ws = client.newWebSocket(wsReq, object : WebSocketListener() {
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    val m = JSONObject(text)
+                    if (m.optString("type") == "room:snapshot") {
+                        receivedSnapshotTitle = m.getJSONObject("snapshot").getJSONObject("anchor").getJSONObject("track").getString("title")
+                        snapshotLatch.countDown()
+                    }
+                }
+            })
+            assertTrue(snapshotLatch.await(5, TimeUnit.SECONDS))
+            assertEquals("La Villa", receivedSnapshotTitle)
+            ws.close(1000, "done")
+        } finally {
+            server.stop()
+            driver.close()
+        }
+    }
+}

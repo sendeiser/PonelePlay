@@ -32,4 +32,5 @@ plugins {
 
 rootProject.name = "PonelePlay TV"
 
+include(":local-core")
 include(":app")
