@@ -107,7 +107,7 @@ class LocalVenueRepository(
         put("theme", "neon")
         put("scale", "normal")
         put("tvMuted", false)
-        put("updatedAt", System.currentTimeMillis())
+        put("updatedAt", 0L)
     }
 
     fun buildDisplayConfigJson(playRow: Map<String, Any?>): JSONObject {

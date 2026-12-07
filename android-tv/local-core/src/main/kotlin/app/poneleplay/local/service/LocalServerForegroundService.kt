@@ -69,6 +69,7 @@ class LocalServerForegroundService : Service() {
     private var syncEngineRef: LocalSyncRoomEngine? = null
     private var currentHostRole: String = "android-tv"
     private var currentServiceName: String = "PonelePlay Local TV"
+    @Volatile private var lastNotificationText: String = ""
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -179,10 +180,14 @@ class LocalServerForegroundService : Service() {
             connectedGuests = guests,
             hostRole = currentHostRole
         )
-        try {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.notify(NOTIFICATION_ID, buildNotification("Activo en http://$lanIp:$port/panel"))
-        } catch (_: Throwable) {}
+        val nextNotifText = "Activo en http://$lanIp:$port/panel"
+        if (nextNotifText != lastNotificationText) {
+            lastNotificationText = nextNotifText
+            try {
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.notify(NOTIFICATION_ID, buildNotification(nextNotifText))
+            } catch (_: Throwable) {}
+        }
     }
 
     private fun registerMdnsService(port: Int) {
@@ -194,7 +199,7 @@ class LocalServerForegroundService : Service() {
                 setPort(port)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                     setAttribute("mode", "local")
-                    setAttribute("version", "3.5.5")
+                    setAttribute("version", "3.5.6")
                     setAttribute("port", port.toString())
                     setAttribute("host", currentHostRole)
                 }
@@ -268,6 +273,8 @@ class LocalServerForegroundService : Service() {
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setOngoing(true)
+            .setSilent(true)
+            .setOnlyAlertOnce(true)
             .apply { if (contentIntent != null) setContentIntent(contentIntent) }
             .build()
     }

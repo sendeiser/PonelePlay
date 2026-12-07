@@ -17,11 +17,11 @@ export async function GET(req: NextRequest) {
   return NextResponse.json(
     {
       ok: true,
-      versionCode: 5,
-      versionName: "1.3.1",
+      versionCode: 6,
+      versionName: "1.3.2",
       apkUrl,
       releaseNotes:
-        "PonelePlay Servidor Android v1.3.1: control configurable de pedidos (Directo, Pre-Cola por votación o Aprobación manual) desde Cola, Fiesta y Config.",
+        "PonelePlay Servidor Android v1.3.2: optimiza broadcasts sin interrumpir audio en TV al entrar propuestas o cambiar configuraciones.",
       mandatory: false,
       publishedAt: "2026-12-06T23:55:00.000Z",
     },

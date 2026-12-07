@@ -281,10 +281,21 @@ fun TvScreen(
 
     // Reactive Control: React to master control commands & seekSeq from DJ booth (Cabina)
     var lastExecutedSeq by remember { mutableStateOf(feed.playback.commandSeq) }
-    var lastExecutedSeekSeq by remember { mutableStateOf(feed.playback.seekSeq) }
     LaunchedEffect(feed.playback.commandSeq, feed.playback.seekSeq) {
-        if (feed.playback.seekSeq > 0L && feed.playback.seekSeq != lastExecutedSeekSeq) {
-            lastExecutedSeekSeq = feed.playback.seekSeq
+        val trackKey = currentStoragePath?.takeIf { it.isNotBlank() } ?: currentVideoId.takeIf { it.isNotBlank() }
+        val isSameTrackAlreadyPlaying = !trackKey.isNullOrBlank() &&
+            trackKey == videoController.currentVideoId &&
+            videoController.currentPlayerState == 1
+        val shouldSeek = SyncClockEstimator.shouldSeekOnAnchorUpdate(
+            forceSeek = false,
+            incomingSeekSeq = feed.playback.seekSeq,
+            lastExecutedSeekSeq = videoController.lastExecutedSeekSeq,
+            isSameTrackAlreadyPlaying = isSameTrackAlreadyPlaying
+        )
+        if (feed.playback.seekSeq > 0L) {
+            videoController.lastExecutedSeekSeq = maxOf(videoController.lastExecutedSeekSeq, feed.playback.seekSeq)
+        }
+        if (shouldSeek) {
             lastExecutedSeq = feed.playback.commandSeq
             if (mediaSurfaceActive) {
                 videoController.seekTo(feed.playback.positionSeconds.coerceAtLeast(0f))
@@ -337,8 +348,8 @@ fun TvScreen(
         }
     }
 
-    // Compute live initial position when joining a playing room mid-track using synced clock offset
-    val computedInitialSec = remember(currentTrackKey, liveAnchor?.seq, feed.playback.positionSeconds) {
+    // Compute live initial position ONLY when track changes (never on feed queue/proposal updates)
+    val computedInitialSec = remember(currentTrackKey) {
         val anchor = liveAnchor
         val matchesAnchor = anchor?.track != null && (
             (!currentStoragePath.isNullOrBlank() && anchor.track.storagePath == currentStoragePath) ||
@@ -485,12 +496,8 @@ fun TvScreen(
             }
 
             if (!latestSyncBothMode) {
-                // TV_ONLY: keep natural 1.0x playback and only snap major seeks (>2.0s)
+                // TV_ONLY: keep natural 1.0x playback without periodic drift-seeks that cut audio on buffer jitter
                 videoController.setPlaybackRate(1.0f)
-                if (abs(driftSec) > 2.0 && checkElapsedNow - lastDriftCorrectionElapsedAt > 2000L) {
-                    lastDriftCorrectionElapsedAt = checkElapsedNow
-                    videoController.seekTo(expectedSec.toFloat())
-                }
                 continue
             }
 

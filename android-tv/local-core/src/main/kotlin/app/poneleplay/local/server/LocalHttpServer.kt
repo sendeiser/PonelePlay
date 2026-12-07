@@ -52,7 +52,7 @@ class LocalHttpServer(
     private val assetLoader: (String) -> ByteArray?,
     private val onEqChanged: (AudioEqConfig) -> Unit = {},
     private val onServerEvent: () -> Unit = {},
-    private val appVersion: String = "3.5.5",
+    private val appVersion: String = "3.5.6",
     private val hostPlatform: String = "android-tv",
     private val lanIpProvider: () -> String = { LanNetworkHelper.detectPreferredLanIp() }
 ) {
@@ -100,10 +100,10 @@ class LocalHttpServer(
                     call.respondJson(
                         JSONObject()
                             .put("ok", true)
-                            .put("versionCode", 21)
-                            .put("versionName", "3.5.5")
+                            .put("versionCode", 22)
+                            .put("versionName", "3.5.6")
                             .put("apkUrl", "https://poneleplay.netlify.app/tv.apk")
-                            .put("releaseNotes", "Android TV v3.5.5: corrige actualizador in-app (fallback cloud directo, redirecciones e integridad APK) + control configurable de cola.")
+                            .put("releaseNotes", "Android TV v3.5.6: evita cortes de sonido cuando entran canciones propuestas o se actualiza la pantalla.")
                             .put("mandatory", false)
                     )
                 }
@@ -432,10 +432,12 @@ class LocalHttpServer(
                     val itemId = body.optString("itemId", "")
                     try {
                         val res = repo.queueAction(slug, action, itemId)
-                        val anchor = repo.buildAnchorJson(slug)
+                        val anchor = if (action == "play_now") repo.buildAnchorJson(slug) else null
                         val feed = repo.buildTvFeedJson(slug, requestBaseUrl(call), boundPort)
                         CoroutineScope(Dispatchers.IO).launch {
-                            syncEngine.broadcastAnchor(slug, anchor, forceSeek = action == "play_now")
+                            if (anchor != null) {
+                                syncEngine.broadcastAnchor(slug, anchor, forceSeek = true)
+                            }
                             syncEngine.broadcastTvFeed(slug, feed)
                         }
                         call.respondJson(res)
@@ -482,11 +484,9 @@ class LocalHttpServer(
                         }
                         onServerEvent()
                         val feed = repo.buildTvFeedJson(slug, requestBaseUrl(call), boundPort)
-                        val anchor = repo.buildAnchorJson(slug)
                         val disp = updated.optJSONObject("displayConfig")
                         CoroutineScope(Dispatchers.IO).launch {
                             if (disp != null) syncEngine.broadcastDisplayConfig(slug, disp)
-                            syncEngine.broadcastAnchor(slug, anchor, forceSeek = false)
                             syncEngine.broadcastTvFeed(slug, feed)
                         }
                         call.respondJson(updated)

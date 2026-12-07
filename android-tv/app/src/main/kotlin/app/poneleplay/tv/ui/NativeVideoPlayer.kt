@@ -99,6 +99,9 @@ class VideoPlayerController {
     internal var webView: WebView? = null
     internal var currentVideoId: String? = null
     @Volatile var activeBarrierVideoId: String? = null
+    @Volatile var lastExecutedSeekSeq: Long = 0L
+    @Volatile private var lastYtMuted: Boolean? = null
+    @Volatile private var lastYtVolume: Int? = null
     @Volatile var currentPositionSec: Float = 0f
     @Volatile var positionCapturedElapsedMs: Long = 0L
     @Volatile var currentPlayerState: Int = -1
@@ -352,6 +355,7 @@ class VideoPlayerController {
             }
             return
         }
+        if (currentPlayerState == 1) return
         webView?.evaluateJavascript("playVideo();", null)
     }
 
@@ -401,12 +405,15 @@ class VideoPlayerController {
     }
 
     fun setVolume(volume: Int) {
-        uploadVolume = volume.coerceIn(0, 100)
+        val clamped = volume.coerceIn(0, 100)
+        uploadVolume = clamped
         if (isUploadMode) {
             applyUploadAudioGain()
             return
         }
-        webView?.evaluateJavascript("setVolume(${volume.coerceIn(0, 100)});", null)
+        if (lastYtVolume == clamped && lastYtMuted == false) return
+        lastYtVolume = clamped
+        webView?.evaluateJavascript("setVolume($clamped);", null)
     }
 
     fun mute() {
@@ -415,6 +422,8 @@ class VideoPlayerController {
             applyUploadAudioGain()
             return
         }
+        if (lastYtMuted == true) return
+        lastYtMuted = true
         webView?.evaluateJavascript("mute();", null)
     }
 
@@ -424,6 +433,8 @@ class VideoPlayerController {
             applyUploadAudioGain()
             return
         }
+        if (lastYtMuted == false) return
+        lastYtMuted = false
         webView?.evaluateJavascript("unMute();", null)
     }
 
@@ -434,6 +445,8 @@ class VideoPlayerController {
     fun detachWebView() {
         val wv = webView
         webView = null
+        lastYtMuted = null
+        lastYtVolume = null
         if (!isUploadMode) {
             currentVideoId = null
             currentPlayerState = -1
@@ -1024,9 +1037,8 @@ private fun buildPlayerHtml(
                 return;
               }
 
-              // If already playing/loading this exact video or waiting in barrier, never reload/restart it!
+              // If already playing/loading this exact video or waiting in barrier, never reload/seek it!
               if (currentVideoId === id) {
-                if (!isBarrierHolding && sec > 0) seekTo(sec);
                 return;
               }
 

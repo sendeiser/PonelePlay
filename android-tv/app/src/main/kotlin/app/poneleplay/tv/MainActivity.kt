@@ -197,7 +197,7 @@ class MainActivity : ComponentActivity() {
             }
             // NEVER lock local emergency mute (isMutedState) to true when Cabina sets tvMuted=true;
             // only clear local mute when Cabina explicitly activates TV audio (tvMuted=false).
-            if (obj.has("tvMuted") && !obj.optBoolean("tvMuted", true)) {
+            if (obj.has("tvMuted") && !obj.optBoolean("tvMuted", true) && isMutedState.value) {
                 isMutedState.value = false
                 prefs.edit().putBoolean("tv_is_muted", false).apply()
                 videoController.unMute()
@@ -568,9 +568,32 @@ fun NativeTvApp(
                     videoController.setVolume(anchor.volume)
                 }
 
-                if (forceSeek || (anchor.seekSeq > 0L && anchor.seekSeq != lastAnchorSeekSeq)) {
-                    if (anchor.seekSeq > 0L) lastAnchorSeekSeq = anchor.seekSeq
-                    videoController.seekTo(anchor.anchorPositionSec.toFloat().coerceAtLeast(0f))
+                val anchorTrackKey = anchor.track?.let {
+                    it.storagePath?.takeIf { s -> s.isNotBlank() } ?: it.youtubeVideoId?.takeIf { y -> y.isNotBlank() }
+                }
+                val isSameTrackAlreadyPlaying = !anchorTrackKey.isNullOrBlank() &&
+                    anchorTrackKey == videoController.currentVideoId &&
+                    videoController.currentPlayerState == 1
+
+                if (
+                    SyncClockEstimator.shouldSeekOnAnchorUpdate(
+                        forceSeek = forceSeek,
+                        incomingSeekSeq = anchor.seekSeq,
+                        lastExecutedSeekSeq = videoController.lastExecutedSeekSeq,
+                        isSameTrackAlreadyPlaying = isSameTrackAlreadyPlaying
+                    )
+                ) {
+                    val targetSec = if (forceSeek && anchor.isPaused) {
+                        anchor.anchorPositionSec.toFloat().coerceAtLeast(0f)
+                    } else {
+                        val estMs = clientRef?.estimatedServerMs() ?: System.currentTimeMillis()
+                        SyncClockEstimator.computeExpectedPositionSec(anchor, estMs).toFloat().coerceAtLeast(0f)
+                    }
+                    videoController.seekTo(targetSec)
+                }
+                if (anchor.seekSeq > 0L) {
+                    videoController.lastExecutedSeekSeq = maxOf(videoController.lastExecutedSeekSeq, anchor.seekSeq)
+                    lastAnchorSeekSeq = videoController.lastExecutedSeekSeq
                 }
 
                 if (videoController.activeBarrierVideoId == null ||

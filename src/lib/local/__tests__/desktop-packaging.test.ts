@@ -765,7 +765,7 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
     });
   });
 
-  describe("/api/tv/version runtime APK URL & v3.5.5 metadata", () => {
+  describe("/api/tv/version runtime APK URL & v3.5.6 metadata", () => {
     it("returns local LAN apkUrl in local runtime and netlify apkUrl in cloud runtime", async () => {
       const prevRuntime = process.env.PONELEPLAY_RUNTIME;
       const prevPublicRuntime = process.env.NEXT_PUBLIC_PONELEPLAY_RUNTIME;
@@ -790,8 +790,8 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
           apkUrl: string;
         };
         expect(localBody.ok).toBe(true);
-        expect(localBody.versionCode).toBe(21);
-        expect(localBody.versionName).toBe("3.5.5");
+        expect(localBody.versionCode).toBe(22);
+        expect(localBody.versionName).toBe("3.5.6");
         expect(localBody.apkUrl).toBe("http://192.168.1.50:3000/tv.apk");
 
         process.env.PONELEPLAY_RUNTIME = "cloud";
@@ -807,8 +807,8 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
           apkUrl: string;
         };
         expect(cloudBody.ok).toBe(true);
-        expect(cloudBody.versionCode).toBe(21);
-        expect(cloudBody.versionName).toBe("3.5.5");
+        expect(cloudBody.versionCode).toBe(22);
+        expect(cloudBody.versionName).toBe("3.5.6");
         expect(cloudBody.apkUrl).toBe("https://poneleplay.netlify.app/tv.apk");
       } finally {
         if (prevRuntime === undefined) delete process.env.PONELEPLAY_RUNTIME;
@@ -875,7 +875,7 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
     });
   });
 
-  describe("/api/mobile/version runtime APK URL & v1.3.1 metadata", () => {
+  describe("/api/mobile/version runtime APK URL & v1.3.2 metadata", () => {
     it("returns local LAN apkUrl in local runtime and netlify apkUrl in cloud runtime", async () => {
       const prevRuntime = process.env.PONELEPLAY_RUNTIME;
       const prevPublicRuntime = process.env.NEXT_PUBLIC_PONELEPLAY_RUNTIME;
@@ -900,8 +900,8 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
           apkUrl: string;
         };
         expect(localBody.ok).toBe(true);
-        expect(localBody.versionCode).toBe(5);
-        expect(localBody.versionName).toBe("1.3.1");
+        expect(localBody.versionCode).toBe(6);
+        expect(localBody.versionName).toBe("1.3.2");
         expect(localBody.apkUrl).toBe("http://192.168.1.50:3000/poneleplay-mobile-server.apk");
 
         process.env.PONELEPLAY_RUNTIME = "cloud";
@@ -917,8 +917,8 @@ describe("Task 9: Electron desktop shell, standalone prep, and NSIS packaging", 
           apkUrl: string;
         };
         expect(cloudBody.ok).toBe(true);
-        expect(cloudBody.versionCode).toBe(5);
-        expect(cloudBody.versionName).toBe("1.3.1");
+        expect(cloudBody.versionCode).toBe(6);
+        expect(cloudBody.versionName).toBe("1.3.2");
         expect(cloudBody.apkUrl).toBe("https://poneleplay.netlify.app/poneleplay-mobile-server.apk");
       } finally {
         if (prevRuntime === undefined) delete process.env.PONELEPLAY_RUNTIME;

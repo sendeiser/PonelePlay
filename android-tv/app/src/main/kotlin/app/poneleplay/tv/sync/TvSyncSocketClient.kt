@@ -400,6 +400,14 @@ class TvSyncSocketClient(
                 }
             }
 
+            "tv:feed" -> {
+                val tvFeedObj = msg.optJSONObject("tvFeed")
+                if (tvFeedObj != null) {
+                    val feedStr = tvFeedObj.toString()
+                    mainHandler.post { listener.onTvFeedJson(feedStr) }
+                }
+            }
+
             "room:presence" -> {
                 applyCloudLanEndpoints(msg.optJSONArray("lanEndpoints"))
                 msg.optJSONObject("connectedClients")?.let { clientsObj ->

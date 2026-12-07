@@ -366,5 +366,21 @@ object SyncClockEstimator {
         }
         return true
     }
+
+    /**
+     * Prevents spurious seeks back to 0:00 on initial hydration, WS reconnect, or non-seek
+     * anchor updates while the same track is already playing cleanly on TV.
+     */
+    fun shouldSeekOnAnchorUpdate(
+        forceSeek: Boolean,
+        incomingSeekSeq: Long,
+        lastExecutedSeekSeq: Long,
+        isSameTrackAlreadyPlaying: Boolean
+    ): Boolean {
+        if (forceSeek) return true
+        if (incomingSeekSeq <= 0L || incomingSeekSeq == lastExecutedSeekSeq) return false
+        if (lastExecutedSeekSeq == 0L && isSameTrackAlreadyPlaying) return false
+        return true
+    }
 }
 

@@ -187,5 +187,45 @@ class SyncLogicTest {
         assertTrue(SyncClockEstimator.shouldAllowAutoSkip(16_000L, 10_000L, "vid2", "vid1"))
         assertTrue(SyncClockEstimator.shouldAllowAutoSkip(23_000L, 10_000L, "vid1", "vid1"))
     }
+
+    @Test
+    fun shouldSeekOnAnchorUpdate_preventsInitialHydrationResetWhileAllowingRealSeeks() {
+        // Explicit forceSeek always seeks
+        assertTrue(
+            SyncClockEstimator.shouldSeekOnAnchorUpdate(
+                forceSeek = true,
+                incomingSeekSeq = 1L,
+                lastExecutedSeekSeq = 1L,
+                isSameTrackAlreadyPlaying = true
+            )
+        )
+        // Repeated seekSeq never seeks again
+        assertFalse(
+            SyncClockEstimator.shouldSeekOnAnchorUpdate(
+                forceSeek = false,
+                incomingSeekSeq = 2L,
+                lastExecutedSeekSeq = 2L,
+                isSameTrackAlreadyPlaying = true
+            )
+        )
+        // Initial hydration / reconnect while same track is already playing must NOT seek back to 0:00
+        assertFalse(
+            SyncClockEstimator.shouldSeekOnAnchorUpdate(
+                forceSeek = false,
+                incomingSeekSeq = 1L,
+                lastExecutedSeekSeq = 0L,
+                isSameTrackAlreadyPlaying = true
+            )
+        )
+        // Genuine new seek after track is synchronized must seek
+        assertTrue(
+            SyncClockEstimator.shouldSeekOnAnchorUpdate(
+                forceSeek = false,
+                incomingSeekSeq = 2L,
+                lastExecutedSeekSeq = 1L,
+                isSameTrackAlreadyPlaying = true
+            )
+        )
+    }
 }
 
