@@ -52,7 +52,7 @@ class LocalHttpServer(
     private val assetLoader: (String) -> ByteArray?,
     private val onEqChanged: (AudioEqConfig) -> Unit = {},
     private val onServerEvent: () -> Unit = {},
-    private val appVersion: String = "3.5.4",
+    private val appVersion: String = "3.5.5",
     private val hostPlatform: String = "android-tv",
     private val lanIpProvider: () -> String = { LanNetworkHelper.detectPreferredLanIp() }
 ) {
@@ -100,10 +100,10 @@ class LocalHttpServer(
                     call.respondJson(
                         JSONObject()
                             .put("ok", true)
-                            .put("versionCode", 20)
-                            .put("versionName", "3.5.4")
+                            .put("versionCode", 21)
+                            .put("versionName", "3.5.5")
                             .put("apkUrl", "https://poneleplay.netlify.app/tv.apk")
-                            .put("releaseNotes", "Android TV v3.5.4: control configurable para pedidos directos a cola, Pre-Cola por N votos o aprobación manual de Cabina.")
+                            .put("releaseNotes", "Android TV v3.5.5: corrige actualizador in-app (fallback cloud directo, redirecciones e integridad APK) + control configurable de cola.")
                             .put("mandatory", false)
                     )
                 }

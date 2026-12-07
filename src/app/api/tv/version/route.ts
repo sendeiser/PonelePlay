@@ -17,11 +17,11 @@ export async function GET(req: NextRequest) {
   return NextResponse.json(
     {
       ok: true,
-      versionCode: 20,
-      versionName: "3.5.4",
+      versionCode: 21,
+      versionName: "3.5.5",
       apkUrl,
       releaseNotes:
-        "Android TV v3.5.4: control configurable para pedidos directos a cola, Pre-Cola por N votos o aprobación manual de Cabina.",
+        "Android TV v3.5.5: corrige actualizador in-app (fallback cloud directo, redirecciones e integridad APK) + control configurable de cola.",
       mandatory: false,
       publishedAt: "2026-12-06T23:55:00.000Z",
     },

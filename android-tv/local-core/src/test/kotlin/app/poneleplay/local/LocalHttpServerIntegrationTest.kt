@@ -288,7 +288,7 @@ class LocalHttpServerIntegrationTest {
             // 1. TV version endpoint responds locally with v19
             val (verCode, verJson) = getJson("$base/api/tv/version")
             assertEquals(200, verCode)
-            assertEquals(20, verJson.getInt("versionCode"))
+            assertEquals(21, verJson.getInt("versionCode"))
 
             // 2. Switch to Party Mode with 1-vote skip threshold
             val (cfgCode, cfgJson) = postJson(

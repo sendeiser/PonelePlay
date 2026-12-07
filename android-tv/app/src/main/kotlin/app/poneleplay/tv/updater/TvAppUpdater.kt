@@ -24,51 +24,124 @@ data class AppUpdateInfo(
 
 object TvAppUpdater {
 
+    const val CLOUD_UPDATE_BASE_URL = "https://poneleplay.netlify.app"
+
+    private val LOOPBACK_HOSTS = setOf("127.0.0.1", "localhost", "::1", "0.0.0.0")
+
+    internal fun buildCandidateBaseUrls(
+        serverUrl: String,
+        cloudFallbackUrl: String = CLOUD_UPDATE_BASE_URL
+    ): List<String> {
+        val candidates = linkedSetOf<String>()
+        val clean = serverUrl.trim().trimEnd('/')
+        if (clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true)) {
+            try {
+                val parsed = URL(clean)
+                val host = parsed.host.orEmpty().lowercase()
+                if (host.isNotBlank() && host !in LOOPBACK_HOSTS) {
+                    candidates.add(clean)
+                }
+            } catch (_: Exception) {}
+        }
+        val cleanCloud = cloudFallbackUrl.trim().trimEnd('/')
+        if (cleanCloud.startsWith("http://", ignoreCase = true) || cleanCloud.startsWith("https://", ignoreCase = true)) {
+            candidates.add(cleanCloud)
+        }
+        return candidates.toList()
+    }
+
+    private fun openConnectionWithRedirects(
+        initialUrl: String,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+        accept: String? = null
+    ): HttpURLConnection {
+        var currentUrl = initialUrl
+        var redirects = 0
+        while (true) {
+            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = connectTimeoutMs
+                readTimeout = readTimeoutMs
+                requestMethod = "GET"
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", "PonelePlayTV")
+                setRequestProperty("Cache-Control", "no-cache")
+                if (!accept.isNullOrBlank()) {
+                    setRequestProperty("Accept", accept)
+                }
+            }
+            val code = conn.responseCode
+            if (code in setOf(301, 302, 303, 307, 308) && redirects < 5) {
+                val loc = conn.getHeaderField("Location")?.trim().orEmpty()
+                conn.disconnect()
+                if (loc.isEmpty()) throw Exception("Redirección HTTP $code sin destino")
+                currentUrl = URL(URL(currentUrl), loc).toString()
+                redirects += 1
+                continue
+            }
+            return conn
+        }
+    }
+
     suspend fun checkForUpdate(
         serverUrl: String,
-        currentVersionCode: Int
+        currentVersionCode: Int,
+        cloudFallbackUrl: String = CLOUD_UPDATE_BASE_URL
     ): Result<AppUpdateInfo?> = withContext(Dispatchers.IO) {
-        try {
-            val endpoint = "${serverUrl.trimEnd('/')}/api/tv/version"
-            val url = URL(endpoint)
-            val conn = url.openConnection() as HttpURLConnection
-            conn.connectTimeout = 5000
-            conn.readTimeout = 5000
-            conn.requestMethod = "GET"
-            conn.setRequestProperty("Accept", "application/json")
+        val candidates = buildCandidateBaseUrls(serverUrl, cloudFallbackUrl)
+        var anySuccess = false
+        var lastError: Throwable? = null
 
-            if (conn.responseCode in 200..299) {
-                val jsonStr = conn.inputStream.bufferedReader().use { it.readText() }
-                conn.disconnect()
+        for (baseUrl in candidates) {
+            var conn: HttpURLConnection? = null
+            try {
+                val endpoint = "$baseUrl/api/tv/version"
+                conn = openConnectionWithRedirects(endpoint, 8000, 10000, "application/json")
+                val code = conn.responseCode
+                if (code in 200..299) {
+                    val jsonStr = conn.inputStream.bufferedReader().use { it.readText() }
+                    val obj = JSONObject(jsonStr)
+                    if (obj.optBoolean("ok", true)) {
+                        anySuccess = true
+                        val remoteVersionCode = obj.optInt("versionCode", 0)
+                        val remoteVersionName = obj.optString("versionName", "")
+                        val apkUrl = obj.optString("apkUrl", "").trim()
+                        val notes = obj.optString("releaseNotes", "")
+                        val mandatory = obj.optBoolean("mandatory", false)
 
-                val obj = JSONObject(jsonStr)
-                if (obj.optBoolean("ok", true)) {
-                    val remoteVersionCode = obj.optInt("versionCode", 0)
-                    val remoteVersionName = obj.optString("versionName", "")
-                    val apkUrl = obj.optString("apkUrl", "")
-                    val notes = obj.optString("releaseNotes", "")
-                    val mandatory = obj.optBoolean("mandatory", false)
-
-                    if (remoteVersionCode > currentVersionCode && apkUrl.isNotBlank()) {
-                        return@withContext Result.success(
-                            AppUpdateInfo(
-                                versionCode = remoteVersionCode,
-                                versionName = remoteVersionName.ifBlank { "v$remoteVersionCode" },
-                                apkUrl = apkUrl,
-                                releaseNotes = notes.ifBlank { null },
-                                mandatory = mandatory
+                        if (
+                            remoteVersionCode > currentVersionCode &&
+                            (apkUrl.startsWith("http://", ignoreCase = true) || apkUrl.startsWith("https://", ignoreCase = true))
+                        ) {
+                            return@withContext Result.success(
+                                AppUpdateInfo(
+                                    versionCode = remoteVersionCode,
+                                    versionName = remoteVersionName.ifBlank { "v$remoteVersionCode" },
+                                    apkUrl = apkUrl,
+                                    releaseNotes = notes.ifBlank { null },
+                                    mandatory = mandatory
+                                )
                             )
-                        )
+                        }
                     }
+                } else {
+                    lastError = Exception("HTTP $code en $endpoint")
                 }
-                return@withContext Result.success(null)
-            } else {
-                conn.disconnect()
-                return@withContext Result.failure(Exception("HTTP ${conn.responseCode} al buscar actualizaciones"))
+            } catch (e: Exception) {
+                lastError = e
+            } finally {
+                try {
+                    conn?.disconnect()
+                } catch (_: Exception) {}
             }
-        } catch (e: Exception) {
-            return@withContext Result.failure(e)
         }
+
+        if (anySuccess) {
+            return@withContext Result.success(null)
+        }
+        return@withContext Result.failure(
+            Exception("No se pudo conectar al servidor de actualizaciones (${lastError?.message ?: "sin conexión"})")
+        )
     }
 
     suspend fun downloadApk(
@@ -76,15 +149,14 @@ object TvAppUpdater {
         apkUrl: String,
         onProgress: (progress: Float, downloadedBytes: Long, totalBytes: Long) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
+        val cleanApkUrl = apkUrl.trim()
+        if (!cleanApkUrl.startsWith("http://", ignoreCase = true) && !cleanApkUrl.startsWith("https://", ignoreCase = true)) {
+            return@withContext Result.failure(Exception("URL de actualización inválida: $cleanApkUrl"))
+        }
+        var conn: HttpURLConnection? = null
         try {
-            val url = URL(apkUrl)
-            val conn = url.openConnection() as HttpURLConnection
-            conn.connectTimeout = 8000
-            conn.readTimeout = 20000
-            conn.requestMethod = "GET"
-
+            conn = openConnectionWithRedirects(cleanApkUrl, 12000, 30000)
             if (conn.responseCode !in 200..299) {
-                conn.disconnect()
                 return@withContext Result.failure(Exception("Error HTTP ${conn.responseCode} al descargar el archivo"))
             }
 
@@ -109,11 +181,25 @@ object TvAppUpdater {
                     output.flush()
                 }
             }
-            conn.disconnect()
+
+            if (outputFile.length() <= 100_000L) {
+                outputFile.delete()
+                return@withContext Result.failure(Exception("El archivo descargado está incompleto o corrupto."))
+            }
+            val header = ByteArray(2)
+            outputFile.inputStream().use { it.read(header) }
+            if (header[0] != 'P'.code.toByte() || header[1] != 'K'.code.toByte()) {
+                outputFile.delete()
+                return@withContext Result.failure(Exception("El servidor devolvió un archivo inválido en lugar del APK."))
+            }
 
             return@withContext Result.success(outputFile)
         } catch (e: Exception) {
             return@withContext Result.failure(e)
+        } finally {
+            try {
+                conn?.disconnect()
+            } catch (_: Exception) {}
         }
     }
 
