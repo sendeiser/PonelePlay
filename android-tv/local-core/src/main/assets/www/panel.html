@@ -215,6 +215,37 @@
 
     <!-- TAB COLA -->
     <div id="tab-queue" class="card hidden" style="display:flex;flex-direction:column;gap:10px;">
+      <div class="subcard" style="display:flex;flex-direction:column;gap:8px;">
+        <div class="row">
+          <strong style="font-size:13.5px;">Control de pedidos de clientes</strong>
+          <span id="queueModePill" class="pill pill-live">⚡ Directo a cola</span>
+        </div>
+        <div class="grid3">
+          <button id="qm-direct" class="mode-card" onclick="setProposalMode('direct')">
+            <strong>⚡ Directo</strong>
+            <span class="sub">Entran directo</span>
+          </button>
+          <button id="qm-votes" class="mode-card" onclick="setProposalMode('votes')">
+            <strong>🗳️ Por votos</strong>
+            <span class="sub">Pre-Cola N votos</span>
+          </button>
+          <button id="qm-manual" class="mode-card" onclick="setProposalMode('manual')">
+            <strong>🛡️ Manual</strong>
+            <span class="sub">Aprueba Cabina</span>
+          </button>
+        </div>
+        <div id="queueThreshRow" class="row hidden" style="padding-top:4px;">
+          <span class="sub">Votos p/ subir:</span>
+          <div class="row" style="gap:5px;">
+            <button class="btn btn-sm" onclick="saveParty({proposalQueueMode:'votes',minVotesToQueue:2})">2</button>
+            <button class="btn btn-sm" onclick="saveParty({proposalQueueMode:'votes',minVotesToQueue:3})">3</button>
+            <button class="btn btn-sm" onclick="saveParty({proposalQueueMode:'votes',minVotesToQueue:5})">5</button>
+            <button class="btn btn-sm" onclick="saveParty({proposalQueueMode:'votes',minVotesToQueue:8})">8</button>
+            <input id="queueMinVotesInput" class="input" type="number" min="2" max="100" value="3" style="width:62px;min-height:34px;padding:6px;text-align:center;" />
+            <button class="btn btn-sm btn-primary" onclick="applyCustomQueueVotes(queueMinVotesInput)">Aplicar</button>
+          </div>
+        </div>
+      </div>
       <div class="row">
         <strong style="font-size:15px;">Cola de reproducción</strong>
         <button class="btn btn-sm btn-danger" onclick="clearQueue()">🧹 Limpiar Cola</button>
@@ -223,7 +254,7 @@
       <div id="proposalsSection" class="hidden" style="display:flex;flex-direction:column;gap:8px;margin-top:8px;padding-top:10px;border-top:1px solid var(--border);">
         <div class="row">
           <strong style="font-size:14px;color:var(--amber);">Propuestas en Pre-Cola (<span id="propCount">0</span>)</strong>
-          <span class="sub">Tocá ⬆ para aprobar directo a la cola</span>
+          <span id="propSectionHint" class="sub">Tocá ✓ para aprobar directo a la cola</span>
         </div>
         <div id="proposalsList" style="display:flex;flex-direction:column;gap:8px;"></div>
       </div>
@@ -277,6 +308,38 @@
               <button class="btn btn-sm" onclick="saveParty({skipVotesThreshold:2})">2</button>
               <button class="btn btn-sm" onclick="saveParty({skipVotesThreshold:3})">3</button>
               <button class="btn btn-sm" onclick="saveParty({skipVotesThreshold:5})">5</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="subcard" style="display:flex;flex-direction:column;gap:8px;">
+          <div class="row">
+            <span class="title" style="font-size:14px;">Ingreso de pedidos a la cola</span>
+            <span id="partyPropModePill" class="pill pill-party">⚡ Directo</span>
+          </div>
+          <div class="grid3">
+            <button id="pm-prop-direct" class="mode-card" onclick="setProposalMode('direct')">
+              <strong>⚡ Directo</strong>
+              <span class="sub">Sin espera</span>
+            </button>
+            <button id="pm-prop-votes" class="mode-card" onclick="setProposalMode('votes')">
+              <strong>🗳️ Por votos</strong>
+              <span class="sub">Umbral N votos</span>
+            </button>
+            <button id="pm-prop-manual" class="mode-card" onclick="setProposalMode('manual')">
+              <strong>🛡️ Manual</strong>
+              <span class="sub">Aprueba Cabina</span>
+            </button>
+          </div>
+          <div id="partyPropThreshRow" class="row hidden" style="padding-top:4px;">
+            <span class="sub">Votos p/ subir:</span>
+            <div class="row" style="gap:5px;">
+              <button class="btn btn-sm" onclick="saveParty({proposalQueueMode:'votes',minVotesToQueue:2})">2</button>
+              <button class="btn btn-sm" onclick="saveParty({proposalQueueMode:'votes',minVotesToQueue:3})">3</button>
+              <button class="btn btn-sm" onclick="saveParty({proposalQueueMode:'votes',minVotesToQueue:5})">5</button>
+              <button class="btn btn-sm" onclick="saveParty({proposalQueueMode:'votes',minVotesToQueue:8})">8</button>
+              <input id="partyMinVotesInput" class="input" type="number" min="2" max="100" value="3" style="width:62px;min-height:34px;padding:6px;text-align:center;" />
+              <button class="btn btn-sm btn-primary" onclick="applyCustomQueueVotes(partyMinVotesInput)">Aplicar</button>
             </div>
           </div>
         </div>
@@ -378,11 +441,17 @@
       </div>
 
       <div class="subcard" style="display:flex;flex-direction:column;gap:8px;">
-        <strong style="font-size:14px;color:var(--cyan);">Parámetros de Fiesta y Dedicatorias</strong>
+        <strong style="font-size:14px;color:var(--cyan);">Control de Pedidos y Votación (Bar y Fiesta)</strong>
+        <label class="sub">¿Cómo entran los pedidos de los clientes a la cola?</label>
+        <select id="cfgPropMode" class="input" onchange="onCfgPropModeChange()">
+          <option value="direct">⚡ Directo a la cola principal (1 voto)</option>
+          <option value="votes">🗳️ Pre-Cola por votación (requiere N votos)</option>
+          <option value="manual">🛡️ Aprobación manual desde Cabina (siempre Pre-Cola)</option>
+        </select>
         <div class="grid2">
           <div>
-            <label class="sub">Votos p/ entrar a cola (Pre-Cola)</label>
-            <input id="cfgMinVotes" class="input" type="number" min="1" max="50" value="1" />
+            <label class="sub">Votos p/ entrar a cola (modo votación)</label>
+            <input id="cfgMinVotes" class="input" type="number" min="2" max="100" value="5" />
           </div>
           <div>
             <label class="sub">Cooldown Turbo (seg)</label>
@@ -517,7 +586,7 @@
 <script>
 let slug="", isOpen=false, guestUrl="", pendingBoost=null, setupType="party", dedStyle="neon", curKaraoke=false;
 let curNpPos=0, curNpDur=0, curPaused=false, lastTrackTitle="";
-let partyCfg = {venueType:"bar",partyMode:"democratic",votesPerGuest:3,skipVoteEnabled:true,skipVotesThreshold:3};
+let partyCfg = {venueType:"bar",partyMode:"democratic",votesPerGuest:3,minVotesToQueue:5,proposalQueueMode:"votes",skipVoteEnabled:true,skipVotesThreshold:3};
 let eq = {enabled:false,preampDb:0,bands:{"60":0,"170":0,"400":0,"1000":0,"3500":0,"10000":0},limiterEnabled:true,preset:"flat",boostDisclaimerAccepted:false};
 const BANDS=[["60","60 Hz"],["170","170 Hz"],["400","400 Hz"],["1000","1 kHz"],["3500","3.5 kHz"],["10000","10 kHz"]];
 function fmtSec(s){if(!s||s<=0)return "0:00";const m=Math.floor(s/60),r=Math.floor(s%60);return m+":"+(r<10?"0":"")+r;}
@@ -658,17 +727,32 @@ async function refreshNight(){
       </div>`).join("");
 
     const props = d.proposals || [];
+    const propMode = d.proposalQueueMode || partyCfg?.proposalQueueMode || "direct";
+    const needVotes = d.effectiveThreshold || partyCfg?.minVotesToQueue || 3;
     propCount.textContent = props.length;
-    proposalsSection.classList.toggle("hidden", props.length===0);
-    proposalsList.innerHTML = props.map(it=>`
+    proposalsSection.classList.toggle("hidden", props.length===0 && propMode==="direct");
+    propSectionHint.textContent = propMode==="manual"
+      ? "Modo manual activo · Tocá ✓ para pasar a la cola"
+      : propMode==="votes"
+        ? `Suben a cola con ${needVotes} votos o tocando ✓`
+        : "Tocá ✓ para aprobar directo a la cola";
+    proposalsList.innerHTML = props.length===0
+      ? '<div class="muted">No hay propuestas pendientes en Pre-Cola</div>'
+      : props.map(it=>{
+          const sub = propMode==="manual"
+            ? `${esc(it.artist)} · ${it.voteCount} votos · Esperando aprobación${it.guestName?" · "+esc(it.guestName):""}`
+            : `${esc(it.artist)} · ${it.voteCount}/${it.neededVotes||needVotes} votos${it.guestName?" · "+esc(it.guestName):""}`;
+          return `
       <div class="item">
-        <div style="min-width:0;flex:1"><div class="title">${esc(it.title)}</div><div class="sub">${esc(it.artist)} · ${it.voteCount}/${it.neededVotes||5} votos${it.guestName?" · "+esc(it.guestName):""}</div></div>
+        <div style="min-width:0;flex:1"><div class="title">${esc(it.title)}</div><div class="sub">${sub}</div></div>
         <div class="row">
-          <button class="btn btn-sm btn-primary" onclick="qAct('play_now','${it.id}')">▶</button>
-          <button class="btn btn-sm btn-ok" onclick="qAct('boost','${it.id}')">⬆</button>
-          <button class="btn btn-sm btn-danger" onclick="qAct('veto','${it.id}')">✕</button>
+          <button class="btn btn-sm btn-ok" title="Aprobar a la cola" onclick="qAct('approve','${it.id}')">✓</button>
+          <button class="btn btn-sm btn-primary" title="Reproducir ya" onclick="qAct('play_now','${it.id}')">▶</button>
+          <button class="btn btn-sm" title="Subir prioridad" onclick="qAct('boost','${it.id}')">⬆</button>
+          <button class="btn btn-sm btn-danger" title="Vetar" onclick="qAct('veto','${it.id}')">✕</button>
         </div>
-      </div>`).join("");
+      </div>`;
+        }).join("");
 
     const devs = d.devices || [];
     devicesList.innerHTML = devs.map(dv=>`
@@ -703,6 +787,21 @@ function renderPartyState(d){
   votesPerGuestLbl.textContent = (partyCfg.votesPerGuest||0)===0 ? "Ilimitado" : partyCfg.votesPerGuest+" votos";
   skipVoteCheck.checked = partyCfg.skipVoteEnabled !== false;
 
+  const pqm = partyCfg.proposalQueueMode || ((partyCfg.minVotesToQueue||1)<=1 ? "direct" : "votes");
+  const mv = Math.max(2, partyCfg.minVotesToQueue || 3);
+  const pillTxt = pqm==="manual" ? "🛡️ Aprobación manual" : (pqm==="votes" ? `🗳️ Pre-Cola (${mv} votos)` : "⚡ Directo a cola");
+  queueModePill.textContent = pillTxt;
+  queueModePill.className = "pill " + (pqm==="manual" ? "pill-party" : pqm==="votes" ? "" : "pill-live");
+  partyPropModePill.textContent = pillTxt;
+  ["direct","votes","manual"].forEach(m=>{
+    document.getElementById("qm-"+m)?.classList.toggle("active", pqm===m);
+    document.getElementById("pm-prop-"+m)?.classList.toggle("active", pqm===m);
+  });
+  queueThreshRow.classList.toggle("hidden", pqm!=="votes");
+  partyPropThreshRow.classList.toggle("hidden", pqm!=="votes");
+  if(document.activeElement!==queueMinVotesInput) queueMinVotesInput.value = mv;
+  if(document.activeElement!==partyMinVotesInput) partyMinVotesInput.value = mv;
+
   if(d.activeDuel){
     liveGameStatus.innerHTML = `<strong>⚔️ Duelo en vivo:</strong> ${esc(d.activeDuel.trackA?.title)} (${d.activeDuel.votesA}) vs ${esc(d.activeDuel.trackB?.title)} (${d.activeDuel.votesB})`;
   } else if(d.activeRoulette){
@@ -731,6 +830,21 @@ async function saveParty(patch){
     partyCfg = r.partyConfig;
     refreshNight();
   }catch(e){toast(e.message);}
+}
+async function setProposalMode(mode){
+  const curMin = Math.max(2, Number(partyCfg.minVotesToQueue || queueMinVotesInput?.value || 3) || 3);
+  const patch = mode==="direct"
+    ? {proposalQueueMode:"direct", minVotesToQueue:1}
+    : (mode==="manual"
+      ? {proposalQueueMode:"manual"}
+      : {proposalQueueMode:"votes", minVotesToQueue:curMin});
+  await saveParty(patch);
+  toast(mode==="direct" ? "⚡ Pedidos entran directo a la cola" : (mode==="manual" ? "🛡️ Pedidos requieren aprobación manual de Cabina" : `🗳️ Pedidos pasan a cola con ${curMin} votos`));
+}
+async function applyCustomQueueVotes(inputEl){
+  const v = Math.max(2, Math.min(100, Number(inputEl?.value || 3) || 3));
+  await saveParty({proposalQueueMode:"votes", minVotesToQueue:v});
+  toast(`🗳️ Umbral actualizado: ${v} votos para subir a la cola`);
 }
 async function reloadVotes(){ try{ const r=await api("/api/panel/party/"+encodeURIComponent(slug)+"/reload-votes",{method:"POST",body:"{}"}); toast("Votos recargados ("+r.targetCredits+")"); }catch(e){toast(e.message);} }
 async function launchDuel(){ try{ await api("/api/panel/party/"+encodeURIComponent(slug)+"/duel",{method:"POST",body:JSON.stringify({durationSeconds:30})}); toast("⚔️ Duelo lanzado en TV y celulares"); refreshNight(); }catch(e){toast(e.message);} }
@@ -788,7 +902,10 @@ async function loadFullSettings(){
       cfgRoundSec.value = d.settings.votingRoundSeconds || 180;
     }
     if(d.partyConfig){
-      cfgMinVotes.value = d.partyConfig.minVotesToQueue || 1;
+      const pqm = d.partyConfig.proposalQueueMode || ((d.partyConfig.minVotesToQueue||1)<=1 ? "direct" : "votes");
+      cfgPropMode.value = pqm;
+      cfgMinVotes.value = Math.max(2, d.partyConfig.minVotesToQueue || 3);
+      onCfgPropModeChange();
       cfgTurboCool.value = d.partyConfig.turboCooldownSeconds || 180;
       cfgSkipThresh.value = d.partyConfig.skipVotesThreshold || 3;
       cfgDedRep.value = d.partyConfig.dedicationRepeats ?? 2;
@@ -802,8 +919,16 @@ async function loadFullSettings(){
   }catch(_){}
 }
 
+function onCfgPropModeChange(){
+  const m = cfgPropMode.value;
+  cfgMinVotes.disabled = m !== "votes";
+  cfgMinVotes.style.opacity = m === "votes" ? "1" : "0.5";
+}
+
 async function saveFullSettings(){
   try{
+    const selMode = cfgPropMode.value || "direct";
+    const mv = selMode==="direct" ? 1 : Math.max(2, Math.min(100, Number(cfgMinVotes.value || 3) || 3));
     const payload = {
       venueName: cfgVenueName.value.trim(),
       staffPin: cfgStaffPin.value.trim(),
@@ -818,7 +943,8 @@ async function saveFullSettings(){
         votingRoundSeconds: Number(cfgRoundSec.value || 180)
       },
       partyConfig: {
-        minVotesToQueue: Number(cfgMinVotes.value || 1),
+        proposalQueueMode: selMode,
+        minVotesToQueue: mv,
         turboCooldownSeconds: Number(cfgTurboCool.value || 180),
         skipVotesThreshold: Number(cfgSkipThresh.value || 3),
         dedicationRepeats: Number(cfgDedRep.value || 2),

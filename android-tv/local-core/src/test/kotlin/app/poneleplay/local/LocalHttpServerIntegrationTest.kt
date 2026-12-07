@@ -288,7 +288,7 @@ class LocalHttpServerIntegrationTest {
             // 1. TV version endpoint responds locally with v19
             val (verCode, verJson) = getJson("$base/api/tv/version")
             assertEquals(200, verCode)
-            assertEquals(19, verJson.getInt("versionCode"))
+            assertEquals(20, verJson.getInt("versionCode"))
 
             // 2. Switch to Party Mode with 1-vote skip threshold
             val (cfgCode, cfgJson) = postJson(
@@ -526,6 +526,155 @@ class LocalHttpServerIntegrationTest {
             // Verify new Staff PIN works
             val (pinLoginCode, _) = postJson("$base/api/local/auth", JSONObject().put("action", "login_staff").put("pin", "5678"))
             assertEquals(200, pinLoginCode)
+        } finally {
+            server.stop()
+            driver.close()
+        }
+    }
+
+    @Test
+    fun proposalQueueModesDirectVotesAndManualWorkInBarAndParty() {
+        val driver = JdbcSqliteDriver()
+        val license = LocalLicenseService(driver, "e".repeat(64)).apply { ensureInitialized() }
+        val auth = LocalAuthService(driver)
+        val repo = LocalVenueRepository(driver, license)
+        val sync = LocalSyncRoomEngine()
+        val yt = YouTubeSearchService(driver)
+
+        val server = LocalHttpServer(
+            authService = auth,
+            licenseService = license,
+            repo = repo,
+            youtubeSearch = yt,
+            syncEngine = sync,
+            assetLoader = { path -> "<html><body>$path</body></html>".toByteArray() }
+        )
+
+        val port = server.start(preferredPorts = emptyList(), bindPort = null)
+        assertTrue(port > 0)
+        val base = "http://127.0.0.1:$port"
+
+        try {
+            val (_, setupRes) = postJson(
+                "$base/api/local/auth",
+                JSONObject()
+                    .put("action", "setup")
+                    .put("venueName", "Bar Control Pedidos")
+                    .put("email", "modes@local.com")
+                    .put("password", "secret1234")
+            )
+            val opToken = setupRes.getString("token")
+            val slug = setupRes.getJSONObject("user").getString("venueSlug")
+
+            val g1Token = postJson("$base/api/guest/$slug/join", JSONObject().put("displayName", "G1")).second.getString("token")
+            val g2Token = postJson("$base/api/guest/$slug/join", JSONObject().put("displayName", "G2")).second.getString("token")
+            val g3Token = postJson("$base/api/guest/$slug/join", JSONObject().put("displayName", "G3")).second.getString("token")
+
+            // 1. Party + direct -> enters main queue immediately
+            assertEquals(
+                200,
+                postJson(
+                    "$base/api/panel/party/$slug/config",
+                    JSONObject().put("venueType", "party").put("votesPerGuest", 0).put("proposalQueueMode", "direct"),
+                    opToken
+                ).first
+            )
+            val track1 = JSONObject().put("title", "Directo Hit").put("artist", "Artist").put("youtubeVideoId", "dir11111111")
+            val (p1Code, p1Res) = postJson("$base/api/guest/$slug/propose", JSONObject().put("token", g1Token).put("track", track1))
+            assertEquals(200, p1Code)
+            assertEquals("queued", p1Res.getString("status"))
+            val (_, feed1) = getJson("$base/api/guest/$slug?token=$g1Token")
+            assertEquals("direct", feed1.getString("proposalQueueMode"))
+            assertEquals(1, feed1.getJSONArray("queue").length())
+            assertEquals(0, feed1.getJSONArray("proposals").length())
+
+            // Clear queue before next test
+            assertEquals(200, postJson("$base/api/panel/queue/action", JSONObject().put("slug", slug).put("action", "clear_queue").put("itemId", ""), opToken).first)
+
+            // 2. Party + votes (minVotesToQueue = 3) -> stays in proposals until 3 votes, skip does NOT play ungraduated proposal
+            assertEquals(
+                200,
+                postJson(
+                    "$base/api/panel/party/$slug/config",
+                    JSONObject().put("proposalQueueMode", "votes").put("minVotesToQueue", 3),
+                    opToken
+                ).first
+            )
+            val track2 = JSONObject().put("title", "PreCola Track").put("artist", "Artist").put("youtubeVideoId", "pre22222222")
+            val (p2Code, p2Res) = postJson("$base/api/guest/$slug/propose", JSONObject().put("token", g1Token).put("track", track2))
+            assertEquals(200, p2Code)
+            assertEquals("proposed", p2Res.getString("status"))
+            val item2 = p2Res.getString("itemId")
+
+            // Skip while no graduated item in queue must leave nowPlaying null (critical invariant)
+            assertEquals(200, postJson("$base/api/playback/command", JSONObject().put("slug", slug).put("command", "skip"), opToken).first)
+            val (_, feedPre) = getJson("$base/api/guest/$slug?token=$g1Token")
+            assertTrue(feedPre.isNull("nowPlaying"))
+            assertEquals(0, feedPre.getJSONArray("queue").length())
+            assertEquals(1, feedPre.getJSONArray("proposals").length())
+
+            // 2nd vote -> still proposed (2/3)
+            val (_, v2) = postJson("$base/api/guest/$slug/vote", JSONObject().put("token", g2Token).put("itemId", item2))
+            assertEquals(2, v2.getInt("voteCount"))
+            assertEquals("proposed", v2.getString("status"))
+            assertEquals(false, v2.getBoolean("promotedToQueue"))
+
+            // 3rd vote -> graduates to queued (3/3)
+            val (_, v3) = postJson("$base/api/guest/$slug/vote", JSONObject().put("token", g3Token).put("itemId", item2))
+            assertEquals(3, v3.getInt("voteCount"))
+            assertEquals("queued", v3.getString("status"))
+            assertTrue(v3.getBoolean("promotedToQueue"))
+
+            // 3. Bar mode with custom minVotesToQueue = 2 (no longer hardcoded to 5)
+            assertEquals(
+                200,
+                postJson(
+                    "$base/api/panel/party/$slug/config",
+                    JSONObject().put("venueType", "bar").put("proposalQueueMode", "votes").put("minVotesToQueue", 2),
+                    opToken
+                ).first
+            )
+            val (_, barFeed) = getJson("$base/api/guest/$slug?token=$g1Token")
+            assertEquals("bar", barFeed.getJSONObject("partyConfig").getString("venueType"))
+            assertEquals(2, barFeed.getInt("effectiveThreshold"))
+
+            // 4. Manual mode -> votes increment count but never auto-promote; Cabina approve promotes cleanly
+            assertEquals(
+                200,
+                postJson(
+                    "$base/api/panel/party/$slug/config",
+                    JSONObject().put("venueType", "party").put("votesPerGuest", 0).put("proposalQueueMode", "manual"),
+                    opToken
+                ).first
+            )
+            val track3 = JSONObject().put("title", "Manual Approval").put("artist", "Artist").put("youtubeVideoId", "man33333333")
+            val (_, p3Res) = postJson("$base/api/guest/$slug/propose", JSONObject().put("token", g1Token).put("track", track3))
+            val item3 = p3Res.getString("itemId")
+            assertEquals("proposed", p3Res.getString("status"))
+
+            val (_, mv2) = postJson("$base/api/guest/$slug/vote", JSONObject().put("token", g2Token).put("itemId", item3))
+            val (_, mv3) = postJson("$base/api/guest/$slug/vote", JSONObject().put("token", g3Token).put("itemId", item3))
+            assertEquals("proposed", mv2.getString("status"))
+            assertEquals("proposed", mv3.getString("status"))
+            assertEquals(false, mv3.getBoolean("promotedToQueue"))
+            assertEquals(3, mv3.getInt("voteCount"))
+
+            // Cabina approves item3 -> enters queue preserving its 3 votes
+            assertEquals(
+                200,
+                postJson(
+                    "$base/api/panel/queue/action",
+                    JSONObject().put("slug", slug).put("action", "approve").put("itemId", item3),
+                    opToken
+                ).first
+            )
+            val (_, afterApproveFeed) = getJson("$base/api/guest/$slug?token=$g1Token")
+            assertEquals(0, afterApproveFeed.getJSONArray("proposals").length())
+            val qArr = afterApproveFeed.getJSONArray("queue")
+            assertTrue((0 until qArr.length()).any { i ->
+                val obj = qArr.getJSONObject(i)
+                obj.getString("id") == item3 && obj.getInt("voteCount") == 3
+            })
         } finally {
             server.stop()
             driver.close()

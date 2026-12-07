@@ -17,11 +17,11 @@ export async function GET(req: NextRequest) {
   return NextResponse.json(
     {
       ok: true,
-      versionCode: 19,
-      versionName: "3.5.3",
+      versionCode: 20,
+      versionName: "3.5.4",
       apkUrl,
       releaseNotes:
-        "Android TV v3.5.3: corrige URL QR 127.0.0.1 en TV Autónoma y agrega controles completos de reproducción y configuración.",
+        "Android TV v3.5.4: control configurable para pedidos directos a cola, Pre-Cola por N votos o aprobación manual de Cabina.",
       mandatory: false,
       publishedAt: "2026-12-06T23:55:00.000Z",
     },

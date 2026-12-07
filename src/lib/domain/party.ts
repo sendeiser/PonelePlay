@@ -4,6 +4,10 @@ export type VenueType = "bar" | "party";
 
 export type PartyMode = "democratic" | "hybrid_turbo" | "party_games";
 
+export type ProposalQueueMode = "direct" | "votes" | "manual";
+
+export const MANUAL_APPROVAL_THRESHOLD = 999_999;
+
 export type DedicationStyle = "neon" | "gold" | "cyber" | "minimal" | "love";
 
 export interface DedicationStyleDefinition {
@@ -96,6 +100,8 @@ export type PartyConfig = {
   votesPerGuest: number;
   /** Minimum votes required for a song to enter the active queue (default 1 = direct to queue) */
   minVotesToQueue: number;
+  /** Controls whether guest proposals go straight to queue ("direct"), require votes ("votes"), or require Cabina approval ("manual") */
+  proposalQueueMode?: ProposalQueueMode;
   allowDedications: boolean;
   /** Number of times the dedication banner loops across screen (0 = continuous throughout track, default: 2) */
   dedicationRepeats?: number;
@@ -117,6 +123,7 @@ export const DEFAULT_PARTY_CONFIG: PartyConfig = {
   partyMode: "hybrid_turbo",
   votesPerGuest: 0,
   minVotesToQueue: 1,
+  proposalQueueMode: "direct",
   allowDedications: true,
   dedicationRepeats: 2,
   dedicationStyle: "neon",
@@ -129,6 +136,7 @@ export const DEFAULT_BAR_PARTY_CONFIG: PartyConfig = {
   partyMode: "democratic",
   votesPerGuest: 0,
   minVotesToQueue: MIN_VOTES_FOR_QUEUE,
+  proposalQueueMode: "votes",
   allowDedications: true,
   dedicationRepeats: 2,
   dedicationStyle: "neon",
@@ -137,21 +145,45 @@ export const DEFAULT_BAR_PARTY_CONFIG: PartyConfig = {
 };
 
 /**
+ * Resolves how guest song proposals enter the main queue.
+ */
+export function resolveProposalQueueMode(
+  config?: Partial<PartyConfig> | null,
+): ProposalQueueMode {
+  const explicit = config?.proposalQueueMode;
+  if (explicit === "direct" || explicit === "votes" || explicit === "manual") {
+    return explicit;
+  }
+  if (!config || config.venueType !== "party") {
+    return "votes";
+  }
+  const mv = Number(config.minVotesToQueue ?? 1);
+  return !Number.isNaN(mv) && mv <= 1 ? "direct" : "votes";
+}
+
+/**
  * Resolves the effective vote threshold needed for a song to enter the active queue.
- * - Bar mode: always MIN_VOTES_FOR_QUEUE (5)
- * - Party mode: defaults to 1 (direct to queue), or custom minVotesToQueue configured by admin
+ * - "direct": 1 (immediate main queue)
+ * - "manual": MANUAL_APPROVAL_THRESHOLD (requires Cabina approval; votes only rank)
+ * - "votes": configurable minVotesToQueue (defaults to 5 in Bar, 3 in Party)
  */
 export function resolveEffectiveQueueThreshold(
   config?: Partial<PartyConfig> | null,
 ): number {
-  if (!config || config.venueType !== "party") {
-    return MIN_VOTES_FOR_QUEUE;
-  }
-  const custom = Number(config.minVotesToQueue ?? 1);
-  if (Number.isNaN(custom) || custom < 1) {
+  const mode = resolveProposalQueueMode(config);
+  if (mode === "direct") {
     return 1;
   }
-  return Math.floor(custom);
+  if (mode === "manual") {
+    return MANUAL_APPROVAL_THRESHOLD;
+  }
+  const custom = Number(config?.minVotesToQueue ?? 0);
+  if (!config || config.venueType !== "party") {
+    return Number.isFinite(custom) && custom >= 2
+      ? Math.floor(custom)
+      : MIN_VOTES_FOR_QUEUE;
+  }
+  return Number.isFinite(custom) && custom >= 2 ? Math.floor(custom) : 3;
 }
 
 /**

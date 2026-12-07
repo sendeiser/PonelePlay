@@ -67,7 +67,7 @@ class LocalVenueRepository(
                 listOf(nowIso, venueId)
             )
             driver.exec(
-                "UPDATE queue_items SET status = 'skipped', ended_at = ? WHERE venue_id = ? AND status IN ('queued','playing')",
+                "UPDATE queue_items SET status = 'skipped', ended_at = ? WHERE venue_id = ? AND status IN ('queued','proposed','playing')",
                 listOf(nowIso, venueId)
             )
             driver.exec(
@@ -199,38 +199,34 @@ class LocalVenueRepository(
         val displayCfg = buildDisplayConfigJson(playRow)
 
         val cfg = parsePartyConfig(venue, nowMs)
-        val effectiveThreshold = if (cfg.optString("venueType", "bar") == "party") {
-            cfg.optInt("minVotesToQueue", 1).coerceAtLeast(1)
-        } else {
-            5
-        }
+        val proposalMode = resolveProposalQueueMode(cfg)
+        val effectiveThreshold = resolveEffectiveThreshold(cfg)
 
         val queueArr = JSONArray()
         val proposalsArr = JSONArray()
         if (nightId != null) {
             val rows = driver.query(
                 """
-                SELECT q.id AS item_id, q.track_id, q.vote_count, q.boost_score, q.proposed_by_participant_id,
+                SELECT q.id AS item_id, q.track_id, q.status, q.vote_count, q.boost_score, q.proposed_by_participant_id,
                        q.guest_name, q.dedication, q.is_karaoke,
                        t.title, t.artist, t.source, t.duration_seconds, t.youtube_video_id, t.storage_path, t.thumbnail_url
                 FROM queue_items q
                 JOIN tracks t ON t.id = q.track_id
-                WHERE q.night_session_id = ? AND q.status = 'queued'
+                WHERE q.night_session_id = ? AND q.status IN ('queued', 'proposed')
                 ORDER BY (q.vote_count + q.boost_score) DESC, q.created_at ASC
                 LIMIT 60
                 """.trimIndent(),
                 listOf(nightId)
             )
             for (r in rows) {
+                val itemStatus = r.reqStr("status", "queued")
                 val voteCount = r.intVal("vote_count", 0)
-                val boostScore = r.intVal("boost_score", 0)
-                val isGraduated = r.str("proposed_by_participant_id").isNullOrBlank() ||
-                    boostScore > 0 ||
-                    voteCount >= effectiveThreshold
+                val isGraduated = itemStatus != "proposed"
                 val targetArr = if (isGraduated) queueArr else proposalsArr
                 targetArr.put(JSONObject().apply {
                     put("id", r.reqStr("item_id"))
                     put("trackId", r.reqStr("track_id"))
+                    put("status", itemStatus)
                     put("title", r.reqStr("title"))
                     put("artist", r.reqStr("artist"))
                     put("source", r.reqStr("source", "youtube"))
@@ -239,7 +235,7 @@ class LocalVenueRepository(
                     putNullableStr("thumbnailUrl", r.str("thumbnail_url"))
                     put("durationSeconds", r.intVal("duration_seconds", 210))
                     put("voteCount", voteCount)
-                    put("neededVotes", effectiveThreshold)
+                    put("neededVotes", if (proposalMode == "manual") 0 else effectiveThreshold)
                     put("position", targetArr.length() + 1)
                     put("isKaraoke", r.boolVal("is_karaoke", false))
                     putNullableStr("guestName", r.str("guest_name"))
@@ -301,6 +297,8 @@ class LocalVenueRepository(
                 putNullableStr("joinMessage", vs.optString("joinMessage", "").takeIf { it.isNotBlank() })
             })
             put("partyConfig", publicCfg)
+            put("proposalQueueMode", proposalMode)
+            put("requiresManualApproval", proposalMode == "manual")
             put("effectiveThreshold", effectiveThreshold)
             put("isOpen", nightId != null)
             put("playback", JSONObject().apply {
@@ -484,23 +482,16 @@ class LocalVenueRepository(
                         listOf(nowIso, nightId)
                     )
                     clearActiveSkipVote(venueId)
-                    val skipCfg = parsePartyConfig(venue, nowMs)
-                    val skipThreshold = if (skipCfg.optString("venueType", "bar") == "party") {
-                        skipCfg.optInt("minVotesToQueue", 1).coerceAtLeast(1)
-                    } else {
-                        5
-                    }
                     val nextRow = driver.queryOne(
                         """
                         SELECT q.*, t.title, t.artist, t.source, t.duration_seconds, t.youtube_video_id, t.storage_path, t.thumbnail_url
                         FROM queue_items q
                         JOIN tracks t ON t.id = q.track_id
                         WHERE q.night_session_id = ? AND q.status = 'queued'
-                        ORDER BY (CASE WHEN q.proposed_by_participant_id IS NULL OR q.boost_score > 0 OR q.vote_count >= ? THEN 1 ELSE 0 END) DESC,
-                                 (q.vote_count + q.boost_score) DESC, q.created_at ASC
+                        ORDER BY (q.vote_count + q.boost_score) DESC, q.created_at ASC
                         LIMIT 1
                         """.trimIndent(),
-                        listOf(nightId, skipThreshold)
+                        listOf(nightId)
                     )
                     if (nextRow != null) {
                         val nextItemId = nextRow.reqStr("id")
@@ -598,7 +589,14 @@ class LocalVenueRepository(
             "clear_queue" -> {
                 val nightId = ensureOpenNight(venueId, nowMs)
                 driver.exec(
-                    "UPDATE queue_items SET status = 'skipped', ended_at = ? WHERE night_session_id = ? AND status = 'queued'",
+                    "UPDATE queue_items SET status = 'skipped', ended_at = ? WHERE night_session_id = ? AND status IN ('queued', 'proposed')",
+                    listOf(nowIso, nightId)
+                )
+            }
+            "clear_proposals" -> {
+                val nightId = ensureOpenNight(venueId, nowMs)
+                driver.exec(
+                    "UPDATE queue_items SET status = 'skipped', ended_at = ? WHERE night_session_id = ? AND status = 'proposed'",
                     listOf(nowIso, nightId)
                 )
             }
@@ -608,9 +606,15 @@ class LocalVenueRepository(
                     listOf(nowIso, itemId, venueId)
                 )
             }
+            "approve" -> {
+                driver.exec(
+                    "UPDATE queue_items SET status = 'queued' WHERE id = ? AND venue_id = ? AND status = 'proposed'",
+                    listOf(itemId, venueId)
+                )
+            }
             "boost" -> {
                 driver.exec(
-                    "UPDATE queue_items SET boost_score = boost_score + 100 WHERE id = ? AND venue_id = ? AND status = 'queued'",
+                    "UPDATE queue_items SET status = 'queued', boost_score = boost_score + 100 WHERE id = ? AND venue_id = ? AND status IN ('queued', 'proposed')",
                     listOf(itemId, venueId)
                 )
             }
@@ -938,6 +942,9 @@ class LocalVenueRepository(
         val useTurbo = isTurbo && isParty && partyMode == "hybrid_turbo"
         val nowIso = Instant.ofEpochMilli(nowMs).toString()
 
+        val proposalMode = resolveProposalQueueMode(cfg)
+        val effectiveThreshold = resolveEffectiveThreshold(cfg)
+
         if (useTurbo) {
             val cooldownSec = cfg.optInt("turboCooldownSeconds", 180).coerceIn(10, 600)
             val kvKey = "turbo_$participantId"
@@ -949,7 +956,7 @@ class LocalVenueRepository(
             }
             driver.withTransaction {
                 driver.exec(
-                    "UPDATE queue_items SET vote_count = vote_count + 3 WHERE id = ? AND status = 'queued'",
+                    "UPDATE queue_items SET vote_count = vote_count + 3 WHERE id = ? AND status IN ('queued', 'proposed')",
                     listOf(itemId)
                 )
                 driver.exec(
@@ -957,7 +964,22 @@ class LocalVenueRepository(
                     listOf(kvKey, (nowMs + cooldownSec * 1000L).toString(), nowIso)
                 )
             }
-            return JSONObject().put("ok", true).put("turbo", true).put("credits", credits)
+            val itemRow = driver.queryOne("SELECT status, vote_count FROM queue_items WHERE id = ?", listOf(itemId))
+            val curStatus = itemRow?.reqStr("status", "queued") ?: "queued"
+            val updatedVoteCount = itemRow?.intVal("vote_count", 0) ?: 0
+            var promoted = false
+            if (curStatus == "proposed" && proposalMode == "votes" && updatedVoteCount >= effectiveThreshold) {
+                driver.exec("UPDATE queue_items SET status = 'queued' WHERE id = ?", listOf(itemId))
+                promoted = true
+            }
+            val finalStatus = if (promoted) "queued" else curStatus
+            return JSONObject()
+                .put("ok", true)
+                .put("turbo", true)
+                .put("credits", credits)
+                .put("voteCount", updatedVoteCount)
+                .put("status", finalStatus)
+                .put("promotedToQueue", promoted)
         }
 
         if (!unlimitedVotes && credits <= 0) {
@@ -976,7 +998,7 @@ class LocalVenueRepository(
                 listOf(MachineIdProvider.newUuid(), itemId, participantId, nowIso)
             )
             driver.exec(
-                "UPDATE queue_items SET vote_count = vote_count + 1 WHERE id = ? AND status = 'queued'",
+                "UPDATE queue_items SET vote_count = vote_count + 1 WHERE id = ? AND status IN ('queued', 'proposed')",
                 listOf(itemId)
             )
             if (!unlimitedVotes) {
@@ -986,9 +1008,22 @@ class LocalVenueRepository(
                 )
             }
         }
-        val updatedVoteCount = driver.queryOne("SELECT vote_count FROM queue_items WHERE id = ?", listOf(itemId))?.intVal("vote_count", 0) ?: 0
+        val itemRow = driver.queryOne("SELECT status, vote_count FROM queue_items WHERE id = ?", listOf(itemId))
+        val curStatus = itemRow?.reqStr("status", "queued") ?: "queued"
+        val updatedVoteCount = itemRow?.intVal("vote_count", 0) ?: 0
+        var promoted = false
+        if (curStatus == "proposed" && proposalMode == "votes" && updatedVoteCount >= effectiveThreshold) {
+            driver.exec("UPDATE queue_items SET status = 'queued' WHERE id = ?", listOf(itemId))
+            promoted = true
+        }
+        val finalStatus = if (promoted) "queued" else curStatus
         val remaining = if (unlimitedVotes) credits else (credits - 1).coerceAtLeast(0)
-        return JSONObject().put("ok", true).put("credits", remaining).put("voteCount", updatedVoteCount)
+        return JSONObject()
+            .put("ok", true)
+            .put("credits", remaining)
+            .put("voteCount", updatedVoteCount)
+            .put("status", finalStatus)
+            .put("promotedToQueue", promoted)
     }
 
     fun proposeGuestTrack(
@@ -1016,6 +1051,9 @@ class LocalVenueRepository(
         val trackId = upsertTrack(venueId, trackObj, nowIso)
         val itemId = MachineIdProvider.newUuid()
         val effectiveName = guestNameOverride?.trim()?.take(32)?.takeIf { it.isNotEmpty() } ?: p.reqStr("display_name")
+        val mode = resolveProposalQueueMode(cfg)
+        val threshold = resolveEffectiveThreshold(cfg)
+        val initialStatus = if (mode == "direct") "queued" else "proposed"
         driver.withTransaction {
             if (!guestNameOverride.isNullOrBlank()) {
                 driver.exec("UPDATE participants SET display_name = ? WHERE id = ?", listOf(effectiveName, p.reqStr("id")))
@@ -1025,10 +1063,10 @@ class LocalVenueRepository(
                 INSERT INTO queue_items (
                   id, venue_id, night_session_id, track_id, status, vote_count, boost_score,
                   proposed_by_participant_id, guest_name, dedication, is_karaoke, created_at
-                ) VALUES (?, ?, ?, ?, 'queued', 1, 0, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?)
                 """.trimIndent(),
                 listOf(
-                    itemId, venueId, nightId, trackId,
+                    itemId, venueId, nightId, trackId, initialStatus,
                     p.reqStr("id"), effectiveName,
                     dedication?.trim()?.takeIf { it.isNotEmpty() },
                     if (isKaraoke) 1 else 0, nowIso
@@ -1043,7 +1081,13 @@ class LocalVenueRepository(
             }
         }
         val remaining = if (unlimitedVotes) credits else (credits - 1).coerceAtLeast(0)
-        return JSONObject().put("ok", true).put("itemId", itemId).put("credits", remaining)
+        return JSONObject()
+            .put("ok", true)
+            .put("itemId", itemId)
+            .put("credits", remaining)
+            .put("status", initialStatus)
+            .put("proposalQueueMode", mode)
+            .put("effectiveThreshold", threshold)
     }
 
     fun generateVoteCode(slug: String, credits: Int = 5, maxUses: Int = 1, nowMs: Long = System.currentTimeMillis()): JSONObject {
@@ -1129,6 +1173,20 @@ class LocalVenueRepository(
 
     // ==================== PARTY MODE (FIESTA) ====================
 
+    private fun resolveProposalQueueMode(cfg: JSONObject): String {
+        val raw = cfg.optString("proposalQueueMode", "").trim().lowercase()
+        if (raw in setOf("direct", "votes", "manual")) return raw
+        return if (cfg.optInt("minVotesToQueue", 1) <= 1) "direct" else "votes"
+    }
+
+    private fun resolveEffectiveThreshold(cfg: JSONObject): Int {
+        return when (resolveProposalQueueMode(cfg)) {
+            "direct" -> 1
+            "manual" -> 0
+            else -> cfg.optInt("minVotesToQueue", 3).coerceIn(2, 100)
+        }
+    }
+
     private fun parsePartyConfig(venueRow: Map<String, Any?>, nowMs: Long = System.currentTimeMillis()): JSONObject {
         val rawType = venueRow.str("venue_type")?.trim()?.lowercase().orEmpty()
         val vType = if (rawType == "party") "party" else "bar"
@@ -1149,7 +1207,14 @@ class LocalVenueRepository(
         if (!obj.has("votesPerGuest")) {
             obj.put("votesPerGuest", if (resolvedType == "party") 0 else 3)
         }
-        if (!obj.has("minVotesToQueue")) obj.put("minVotesToQueue", 1)
+        if (!obj.has("minVotesToQueue")) obj.put("minVotesToQueue", if (resolvedType == "party") 1 else 5)
+        val proposalMode = resolveProposalQueueMode(obj)
+        if (proposalMode == "direct") {
+            obj.put("minVotesToQueue", 1)
+        } else if (proposalMode == "votes" && obj.optInt("minVotesToQueue", 1) < 2) {
+            obj.put("minVotesToQueue", if (resolvedType == "bar") 5 else 3)
+        }
+        obj.put("proposalQueueMode", proposalMode)
         if (!obj.has("allowDedications")) obj.put("allowDedications", true)
         if (!obj.has("dedicationStyle") || obj.optString("dedicationStyle").isBlank()) obj.put("dedicationStyle", "neon")
         if (!obj.has("dedicationRepeats")) obj.put("dedicationRepeats", 2)
@@ -1222,6 +1287,16 @@ class LocalVenueRepository(
             cfg.put("votesPerGuest", if (nextType == "party") 0 else 3)
         }
 
+        if (nextType != prevType && !patch.has("proposalQueueMode") && !patch.has("minVotesToQueue")) {
+            if (nextType == "bar") {
+                cfg.put("proposalQueueMode", "votes")
+                cfg.put("minVotesToQueue", 5)
+            } else {
+                cfg.put("proposalQueueMode", "direct")
+                cfg.put("minVotesToQueue", 1)
+            }
+        }
+
         if (patch.has("partyMode")) {
             val pm = patch.optString("partyMode").trim()
             if (pm in setOf("democratic", "hybrid_turbo", "party_games")) cfg.put("partyMode", pm)
@@ -1229,8 +1304,32 @@ class LocalVenueRepository(
         if (patch.has("votesPerGuest")) {
             cfg.put("votesPerGuest", patch.optInt("votesPerGuest", 0).coerceIn(0, 500))
         }
-        if (patch.has("minVotesToQueue")) {
-            cfg.put("minVotesToQueue", patch.optInt("minVotesToQueue", 1).coerceIn(1, 100))
+        if (patch.has("proposalQueueMode")) {
+            val pqm = patch.optString("proposalQueueMode").trim().lowercase()
+            if (pqm in setOf("direct", "votes", "manual")) {
+                cfg.put("proposalQueueMode", pqm)
+                when (pqm) {
+                    "direct" -> cfg.put("minVotesToQueue", 1)
+                    "votes" -> {
+                        if (patch.has("minVotesToQueue")) {
+                            cfg.put("minVotesToQueue", patch.optInt("minVotesToQueue", 3).coerceIn(2, 100))
+                        } else if (cfg.optInt("minVotesToQueue", 1) < 2) {
+                            cfg.put("minVotesToQueue", if (nextType == "bar") 5 else 3)
+                        }
+                    }
+                    "manual" -> {
+                        if (patch.has("minVotesToQueue")) {
+                            cfg.put("minVotesToQueue", patch.optInt("minVotesToQueue", 3).coerceIn(1, 100))
+                        }
+                    }
+                }
+            }
+        } else if (patch.has("minVotesToQueue")) {
+            val mv = patch.optInt("minVotesToQueue", 1).coerceIn(1, 100)
+            cfg.put("minVotesToQueue", mv)
+            if (resolveProposalQueueMode(cfg) != "manual") {
+                cfg.put("proposalQueueMode", if (mv <= 1) "direct" else "votes")
+            }
         }
         if (patch.has("allowDedications")) cfg.put("allowDedications", patch.optBoolean("allowDedications", true))
         if (patch.has("dedicationStyle")) {
@@ -1244,6 +1343,17 @@ class LocalVenueRepository(
         if (patch.has("skipVotesThreshold")) cfg.put("skipVotesThreshold", patch.optInt("skipVotesThreshold", 3).coerceIn(1, 50))
 
         savePartyConfigJson(venueId, nextType, cfg)
+        val reconciledMode = resolveProposalQueueMode(cfg)
+        when (reconciledMode) {
+            "direct" -> driver.exec(
+                "UPDATE queue_items SET status = 'queued' WHERE venue_id = ? AND status = 'proposed'",
+                listOf(venueId)
+            )
+            "votes" -> driver.exec(
+                "UPDATE queue_items SET status = 'queued' WHERE venue_id = ? AND status = 'proposed' AND vote_count >= ?",
+                listOf(venueId, resolveEffectiveThreshold(cfg))
+            )
+        }
         return cfg
     }
 
@@ -1662,7 +1772,7 @@ class LocalVenueRepository(
             driver.queryOne("SELECT id FROM queue_items WHERE id = ? AND night_session_id = ?", listOf(incomingItemId, nightId))
         } else null
         val targetId = existingById?.str("id") ?: driver.queryOne(
-            "SELECT id FROM queue_items WHERE night_session_id = ? AND track_id = ? AND status = 'queued' LIMIT 1",
+            "SELECT id FROM queue_items WHERE night_session_id = ? AND track_id = ? AND status IN ('queued', 'proposed') LIMIT 1",
             listOf(nightId, trackId)
         )?.str("id")
 

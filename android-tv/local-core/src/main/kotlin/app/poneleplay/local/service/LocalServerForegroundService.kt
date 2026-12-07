@@ -194,7 +194,7 @@ class LocalServerForegroundService : Service() {
                 setPort(port)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                     setAttribute("mode", "local")
-                    setAttribute("version", "3.5.3")
+                    setAttribute("version", "3.5.4")
                     setAttribute("port", port.toString())
                     setAttribute("host", currentHostRole)
                 }

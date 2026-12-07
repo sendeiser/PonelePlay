@@ -53,6 +53,7 @@ export const partyConfigSchema = z
     partyMode: z.enum(["democratic", "hybrid_turbo", "party_games"]).default("hybrid_turbo"),
     votesPerGuest: z.number().int().nonnegative().default(0),
     minVotesToQueue: z.number().int().positive().default(1),
+    proposalQueueMode: z.enum(["direct", "votes", "manual"]).optional(),
     allowDedications: z.boolean().default(true),
     allowGuestKaraoke: z.boolean().default(true),
     turboCooldownSeconds: z.number().int().positive().default(180),

@@ -281,37 +281,65 @@ export function PartyModeControlBar({
                   Votos necesarios para ingresar a la cola
                 </label>
                 <span className="text-[11px] font-mono text-th-amber font-bold">
-                  {config.minVotesToQueue <= 1
-                    ? "1 voto (Directo)"
-                    : `${config.minVotesToQueue} votos requeridos`}
+                  {config.proposalQueueMode === "manual"
+                    ? "Aprobación manual (Pre-Cola)"
+                    : config.minVotesToQueue <= 1 && config.proposalQueueMode !== "votes"
+                      ? "1 voto (Directo)"
+                      : `${config.minVotesToQueue} votos requeridos`}
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
-                {QUEUE_THRESHOLD_PRESETS.map((preset) => (
-                  <button
-                    key={preset.value}
-                    type="button"
-                    onClick={() => void onConfigChange({ minVotesToQueue: preset.value })}
-                    className={`h-8 px-2.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
-                      config.minVotesToQueue === preset.value
-                        ? "bg-th-amber text-white border-th-amber"
-                        : "bg-th-card text-th-text-2 border-th-border hover:border-th-border-strong hover:text-th-text"
-                    }`}
-                  >
-                    {preset.label}
-                  </button>
-                ))}
+                {QUEUE_THRESHOLD_PRESETS.map((preset) => {
+                  const isActive =
+                    config.proposalQueueMode !== "manual" &&
+                    (preset.value <= 1
+                      ? config.proposalQueueMode === "direct" ||
+                        (config.proposalQueueMode !== "votes" && config.minVotesToQueue <= 1)
+                      : config.minVotesToQueue === preset.value);
+                  return (
+                    <button
+                      key={preset.value}
+                      type="button"
+                      onClick={() =>
+                        void onConfigChange({
+                          proposalQueueMode: preset.value <= 1 ? "direct" : "votes",
+                          minVotesToQueue: preset.value,
+                        })
+                      }
+                      className={`h-8 px-2.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+                        isActive
+                          ? "bg-th-amber text-white border-th-amber"
+                          : "bg-th-card text-th-text-2 border-th-border hover:border-th-border-strong hover:text-th-text"
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => void onConfigChange({ proposalQueueMode: "manual" })}
+                  className={`h-8 px-2.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+                    config.proposalQueueMode === "manual"
+                      ? "bg-th-amber text-white border-th-amber"
+                      : "bg-th-card text-th-text-2 border-th-border hover:border-th-border-strong hover:text-th-text"
+                  }`}
+                >
+                  Manual (Cabina)
+                </button>
                 <input
                   type="number"
-                  min={1}
+                  min={2}
                   max={100}
                   aria-label="Umbral personalizado de votos para subir a la cola"
                   value={config.minVotesToQueue}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const val = Math.max(2, Number(e.target.value) || 2);
                     void onConfigChange({
-                      minVotesToQueue: Math.max(1, Number(e.target.value) || 1),
-                    })
-                  }
+                      proposalQueueMode: "votes",
+                      minVotesToQueue: val,
+                    });
+                  }}
                   className="w-20 h-8 rounded-lg border border-th-border bg-th-card px-2.5 text-xs font-mono text-th-text focus:outline-none focus:border-th-accent"
                 />
               </div>

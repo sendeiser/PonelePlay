@@ -5,6 +5,8 @@ import { DEFAULT_EXPLICIT_KEYWORDS, findExplicitKeyword } from "../../domain/exp
 import {
   DEFAULT_BAR_PARTY_CONFIG,
   DEFAULT_PARTY_CONFIG,
+  resolveEffectiveQueueThreshold,
+  resolveProposalQueueMode,
   type PartyConfig,
 } from "../../domain/party";
 import { runInTransaction } from "./connection";
@@ -389,6 +391,13 @@ function resolveVenuePartyConfig(
     if (typeof cfg.minVotesToQueue === "number" && Number.isFinite(cfg.minVotesToQueue)) {
       config.minVotesToQueue = Math.max(1, Math.floor(cfg.minVotesToQueue));
     }
+    if (
+      cfg.proposalQueueMode === "direct" ||
+      cfg.proposalQueueMode === "votes" ||
+      cfg.proposalQueueMode === "manual"
+    ) {
+      config.proposalQueueMode = cfg.proposalQueueMode;
+    }
     if (typeof cfg.allowDedications === "boolean") {
       config.allowDedications = cfg.allowDedications;
     }
@@ -440,7 +449,7 @@ function getEffectiveVoteThreshold(db: DatabaseSync, venueId: string): number {
     .get(venueId) as Pick<VenueRow, "id" | "accent_color" | "join_message"> | undefined;
   if (!venue) return 5;
   const partyConfig = resolveVenuePartyConfig(db, venue);
-  return partyConfig.venueType === "party" ? Math.max(1, partyConfig.minVotesToQueue) : 5;
+  return resolveEffectiveQueueThreshold(partyConfig);
 }
 
 function clearPlaybackCurrentTrackIfMatching(
@@ -807,7 +816,7 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
       .prepare("SELECT * FROM venue_playback_state WHERE venue_id = ? LIMIT 1")
       .get(venue.id) as PlaybackStateRow | undefined;
 
-    const threshold = partyConfig.venueType === "party" ? Math.max(1, partyConfig.minVotesToQueue) : 5;
+    const threshold = resolveEffectiveQueueThreshold(partyConfig);
     const roundDuration = settings?.voting_round_seconds ?? 180;
     const roundsEnabled = settings ? Boolean(settings.voting_rounds_enabled) : true;
 
@@ -1142,7 +1151,7 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
         : DEFAULT_BAR_PARTY_CONFIG;
       const proposalsEnabled = settings ? Boolean(settings.proposals_enabled) : true;
       const isParty = partyConfig.venueType === "party";
-      const threshold = isParty ? Math.max(1, partyConfig.minVotesToQueue) : 5;
+      const threshold = resolveEffectiveQueueThreshold(partyConfig);
       const maxProposals = Math.max(0, settings?.max_proposals_per_participant ?? 3);
       const maxQueueSize = Math.max(1, settings?.max_queue_size ?? 30);
       const maxSongDuration = Math.max(1, settings?.max_song_duration_seconds ?? 480);
@@ -1520,7 +1529,7 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
         }
       }
 
-      const threshold = Math.max(1, partyConfig.minVotesToQueue);
+      const threshold = resolveEffectiveQueueThreshold(partyConfig);
       const baseVotes = sanitizeVoteCount(item.vote_count);
       const newVotes = baseVotes + 3;
       const newStatus = item.status === "proposed" && newVotes >= threshold ? "queued" : item.status;
@@ -2919,6 +2928,41 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
         1,
         Math.floor(Number(patch.minVotesToQueue ?? current.party_min_votes_to_queue)),
       );
+      const existingPartyPl = db
+        .prepare("SELECT id, description FROM venue_playlists WHERE venue_id = ? AND name = '__party_config__' LIMIT 1")
+        .get(venue.id) as { id: string; description: string | null } | undefined;
+      const existingPlObj = parseJsonObject(existingPartyPl?.description) ?? {};
+
+      const rawPropMode =
+        typeof patch.proposalQueueMode === "string"
+          ? patch.proposalQueueMode
+          : typeof patch.minVotesToQueue === "number"
+            ? existingPlObj.proposalQueueMode === "manual"
+              ? "manual"
+              : minVotesToQueue >= 2
+                ? "votes"
+                : venueType === "party"
+                  ? "direct"
+                  : "votes"
+            : existingPlObj.proposalQueueMode;
+      const proposalQueueMode: "direct" | "votes" | "manual" =
+        rawPropMode === "direct" || rawPropMode === "votes" || rawPropMode === "manual"
+          ? rawPropMode
+          : venueType !== "party"
+            ? (minVotesToQueue >= 2 || typeof patch.minVotesToQueue !== "number" ? "votes" : "direct")
+            : minVotesToQueue <= 1
+              ? "direct"
+              : "votes";
+
+      const resolvedMinVotesToQueue =
+        proposalQueueMode === "direct"
+          ? 1
+          : proposalQueueMode === "votes" && minVotesToQueue < 2
+            ? venueType === "bar"
+              ? 5
+              : 3
+            : minVotesToQueue;
+
       const allowDedications =
         typeof patch.allowDedications === "boolean"
           ? patch.allowDedications
@@ -2943,7 +2987,7 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
         venueType,
         partyMode,
         votesPerGuest,
-        minVotesToQueue,
+        resolvedMinVotesToQueue,
         allowDedications ? 1 : 0,
         allowGuestKaraoke ? 1 : 0,
         turboCooldownSeconds,
@@ -2951,16 +2995,12 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
         venue.id,
       );
 
-      // Keep __party_config__ playlist JSON synchronized if present
-      const existingPartyPl = db
-        .prepare("SELECT id, description FROM venue_playlists WHERE venue_id = ? AND name = '__party_config__' LIMIT 1")
-        .get(venue.id) as { id: string; description: string | null } | undefined;
-
-      const partyConfig = {
+      const partyConfig: PartyConfig = {
         venueType,
         partyMode,
         votesPerGuest,
-        minVotesToQueue,
+        minVotesToQueue: resolvedMinVotesToQueue,
+        proposalQueueMode,
         allowDedications,
         allowGuestKaraoke,
         turboCooldownSeconds,
@@ -2968,7 +3008,7 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
 
       if (existingPartyPl) {
         const merged = {
-          ...(parseJsonObject(existingPartyPl.description) ?? {}),
+          ...existingPlObj,
           ...partyConfig,
         };
         db.prepare("UPDATE venue_playlists SET description = ?, updated_at = ? WHERE id = ?").run(
@@ -2976,14 +3016,26 @@ const SPEC_RPC_HANDLERS: Record<string, RpcHandler> = {
           ts,
           existingPartyPl.id,
         );
+      } else {
+        db.prepare(
+          `INSERT INTO venue_playlists (id, venue_id, name, description, is_active, created_at, updated_at)
+           VALUES (?, ?, '__party_config__', ?, 0, ?, ?)`,
+        ).run(crypto.randomUUID(), venue.id, JSON.stringify(partyConfig), ts, ts);
       }
 
-      if (venueType === "party") {
+      const reconciledMode = resolveProposalQueueMode(partyConfig);
+      if (reconciledMode === "direct") {
+        db.prepare(
+          `UPDATE queue_items
+           SET status = 'queued'
+           WHERE venue_id = ? AND status = 'proposed'`,
+        ).run(venue.id);
+      } else if (reconciledMode === "votes") {
         db.prepare(
           `UPDATE queue_items
            SET status = 'queued'
            WHERE venue_id = ? AND status = 'proposed' AND vote_count >= ?`,
-        ).run(venue.id, Math.max(1, minVotesToQueue));
+        ).run(venue.id, resolveEffectiveQueueThreshold(partyConfig));
       }
 
       return {

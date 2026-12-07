@@ -432,8 +432,9 @@ let token = localStorage.getItem(TOK_KEY) || "";
 let guestName = localStorage.getItem(NAME_KEY) || "";
 let activeTab = "vivo";
 let feedData = null;
-let pCfg = {venueType:"bar",partyMode:"democratic",votesPerGuest:3,minVotesToQueue:5,allowDedications:true,allowGuestKaraoke:true,skipVoteEnabled:true,skipVotesThreshold:3};
+let pCfg = {venueType:"bar",partyMode:"democratic",votesPerGuest:3,minVotesToQueue:5,proposalQueueMode:"votes",allowDedications:true,allowGuestKaraoke:true,skipVoteEnabled:true,skipVotesThreshold:3};
 let effectiveThreshold = 5;
+let proposalQueueMode = "votes";
 let dedStyle = "neon";
 let lastSeenDuelId = "";
 let votedDuelId = "";
@@ -517,7 +518,8 @@ function applyFeed(d){
   feedData = d;
   pCfg = d.partyConfig || pCfg;
   const isParty = pCfg.venueType === "party";
-  effectiveThreshold = d.effectiveThreshold || (isParty ? (pCfg.minVotesToQueue||1) : 5);
+  effectiveThreshold = typeof d.effectiveThreshold === "number" ? d.effectiveThreshold : (isParty ? (pCfg.minVotesToQueue||1) : 5);
+  proposalQueueMode = d.proposalQueueMode || pCfg.proposalQueueMode || (effectiveThreshold <= 1 ? "direct" : "votes");
   const me = d.participant;
   if(me?.displayName && !guestName){
     guestName = me.displayName;
@@ -567,9 +569,19 @@ function applyFeed(d){
 
   syncBarCooldown();
   ctaProposeTitle.textContent = isParty ? "¿Qué tema querés escuchar o dedicar?" : "¿Querés proponer una canción?";
-  ctaProposeSub.textContent = !isParty && proposeCooldown > 0
-    ? `⏳ Podrás proponer en ${fmtSec(proposeCooldown)}`
-    : (isParty ? (effectiveThreshold<=1 ? "Pedí gratis + Dedicatoria en TV y Karaoke 🎤" : `Pedí gratis · Con ${effectiveThreshold} votos sube a la cola`) : "Proponé libremente · Con 5 votos pasa a la TV");
+  if(!isParty && proposeCooldown > 0){
+    ctaProposeSub.textContent = `⏳ Podrás proponer en ${fmtSec(proposeCooldown)}`;
+  } else if(proposalQueueMode === "manual"){
+    ctaProposeSub.textContent = "Tu pedido entra a Pre-Cola hasta que Cabina lo apruebe";
+  } else if(proposalQueueMode === "direct"){
+    ctaProposeSub.textContent = isParty
+      ? "Pedí gratis · Entra directo a la cola principal + Dedicatoria y Karaoke 🎤"
+      : "Proponé un tema y entra directo a la cola principal";
+  } else {
+    ctaProposeSub.textContent = isParty
+      ? `Pedí gratis · Con ${effectiveThreshold} votos sube a la cola`
+      : `Entra a Pre-Cola · Con ${effectiveThreshold} votos sube a la cola`;
+  }
   propHeading.textContent = isParty ? "Pedir Tema para la Fiesta" : "Proponer una Canción";
 
   // Now Playing
@@ -653,13 +665,15 @@ function applyFeed(d){
   queueCountBadge.textContent = q.length + " en cola";
   const showTurbo = isParty && pCfg.partyMode === "hybrid_turbo";
   queueList.innerHTML = q.length===0
-    ? `<div class="card" style="text-align:center;padding:20px;"><div style="font-size:26px;">💿</div><div class="title" style="margin-top:6px;">No hay canciones en la cola activa</div><div class="muted" style="margin-top:4px;">${effectiveThreshold<=1?"Pedí el primer tema de la noche.":"Las propuestas necesitan "+effectiveThreshold+" votos para sonar."}</div></div>`
+    ? `<div class="card" style="text-align:center;padding:20px;"><div style="font-size:26px;">💿</div><div class="title" style="margin-top:6px;">No hay canciones en la cola activa</div><div class="muted" style="margin-top:4px;">${proposalQueueMode==="manual"?"Las propuestas esperan aprobación de Cabina.":(proposalQueueMode==="direct"?"Pedí el primer tema de la noche.":"Las propuestas necesitan "+effectiveThreshold+" votos para sonar.")}</div></div>`
     : q.map((it, idx)=>renderTrackRow(it, idx+1, false, showTurbo)).join("");
 
   // Pre-Cola (Propuestas)
   const props = d.proposals || [];
-  preQueueSection.classList.toggle("hidden", effectiveThreshold <= 1 && props.length === 0);
-  preQueueSub.textContent = `Pedidos del público · Con ${effectiveThreshold} votos pasan a la cola activa`;
+  preQueueSection.classList.toggle("hidden", proposalQueueMode === "direct" && props.length === 0);
+  preQueueSub.textContent = proposalQueueMode === "manual"
+    ? "Pedidos del público · Votá tus favoritos mientras Cabina aprueba"
+    : `Pedidos del público · Con ${effectiveThreshold} votos pasan a la cola activa`;
   propCountBadge.textContent = `${props.length} ${props.length===1?"candidata":"candidatas"}`;
   proposalsList.innerHTML = props.length===0
     ? `<div class="card" style="text-align:center;padding:18px;"><div class="title">No hay propuestas en votación</div><div class="muted" style="margin-top:4px;">Proponé un tema para que todos lo voten.</div><button class="btn btn-sm btn-primary" style="margin-top:10px;" onclick="setTab('proponer')">Proponer canción</button></div>`
@@ -694,14 +708,20 @@ function applyFeed(d){
 
 function renderTrackRow(it, rank, isProposal, showTurbo){
   const thumb = it.thumbnailUrl ? `<img class="thumb" src="${esc(it.thumbnailUrl)}" alt="" />` : `<div class="thumb">🎵</div>`;
-  const need = it.neededVotes || effectiveThreshold;
-  const pct = Math.min(100, Math.round(((it.voteCount||0) / Math.max(1, need)) * 100));
+  const isManual = proposalQueueMode === "manual";
+  const need = it.neededVotes || effectiveThreshold || 1;
+  const pct = isManual ? 0 : Math.min(100, Math.round(((it.voteCount||0) / Math.max(1, need)) * 100));
   const voteBtn = it.myVote
     ? `<button class="btn btn-sm btn-ok" disabled>✓ Votado</button>`
     : `<button class="btn btn-sm btn-primary" onclick="voteItem('${it.id}',false)">▲ Votar</button>`;
   const turboBtn = showTurbo
     ? `<button class="btn btn-sm btn-turbo" ${turboCooldown>0?"disabled":""} onclick="voteItem('${it.id}',true)">${turboCooldown>0?"⏳"+turboCooldown+"s":"🔥+3"}</button>`
     : "";
+  const votePillTxt = (isProposal && !isManual)
+    ? `🔥 ${it.voteCount||0}/${need} votos`
+    : (isProposal && isManual)
+      ? `🔥 ${it.voteCount||0} votos · Pendiente Cabina`
+      : `🔥 ${it.voteCount||0} votos`;
   return `
     <div class="track-row">
       <div style="width:22px;text-align:center;font-weight:900;color:var(--muted);font-size:13px;">#${rank}</div>
@@ -710,11 +730,11 @@ function renderTrackRow(it, rank, isProposal, showTurbo){
         <div class="title" style="font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(it.title)}</div>
         <div class="muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(it.artist)} · ${fmtSec(it.durationSeconds)}</div>
         <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:3px;">
-          <span class="pill" style="font-size:10px;">🔥 ${it.voteCount||0}${isProposal?"/"+need:""} votos</span>
+          <span class="pill" style="font-size:10px;">${votePillTxt}</span>
           ${it.isKaraoke?'<span class="pill pill-live" style="font-size:10px;">🎤</span>':""}
           ${it.guestName?`<span class="pill" style="font-size:10px;">${esc(it.guestName)}</span>`:""}
         </div>
-        ${isProposal?`<div class="prog-track" style="height:5px;margin-top:5px;"><div class="prog-fill" style="width:${pct}%;background:var(--amber);"></div></div>`:""}
+        ${(isProposal && !isManual)?`<div class="prog-track" style="height:5px;margin-top:5px;"><div class="prog-fill" style="width:${pct}%;background:var(--amber);"></div></div>`:""}
       </div>
       <div style="display:flex;flex-direction:column;gap:5px;align-items:flex-end;">
         ${voteBtn}${turboBtn}
@@ -753,10 +773,15 @@ async function voteItem(id, turbo){
     });
     if(turbo){
       turboCooldown = pCfg.turboCooldownSeconds || 180;
-      toast("🔥 ¡Fueguito Turbo! Sumaste +3 votos");
+      toast(r.promotedToQueue ? "🔥 ¡Fueguito Turbo! Alcanzó los votos y subió a la Cola" : "🔥 ¡Fueguito Turbo! Sumaste +3 votos");
+    } else if(r.promotedToQueue){
+      const vc = r.voteCount || effectiveThreshold;
+      toast(`🎉 ¡Alcanzó ${vc}/${effectiveThreshold} votos y subió a la Cola!`);
+    } else if(feedData?.proposals?.some(p=>p.id===id) && proposalQueueMode === "manual"){
+      toast("🗳️ ¡Voto sumado! Esperando aprobación de Cabina");
     } else if(feedData?.proposals?.some(p=>p.id===id) && effectiveThreshold > 1){
       const vc = r.voteCount || 1;
-      toast(vc >= effectiveThreshold ? `🎉 ¡Alcanzó ${vc}/${effectiveThreshold} votos y subió a la Cola!` : `🗳️ ¡Voto sumado en Pre-Cola! (${vc}/${effectiveThreshold})`);
+      toast(`🗳️ ¡Voto sumado en Pre-Cola! (${vc}/${effectiveThreshold})`);
     } else {
       toast("¡Voto computado! La lista se actualizó");
     }
@@ -821,7 +846,7 @@ async function proposeIdx(i){
   }
   try{
     if(!(await ensureJoined())) return;
-    await api("/api/guest/"+encodeURIComponent(slug)+"/propose", {
+    const propRes = await api("/api/guest/"+encodeURIComponent(slug)+"/propose", {
       method:"POST",
       body:JSON.stringify({
         token, track:t,
@@ -834,9 +859,15 @@ async function proposeIdx(i){
     if(pCfg.venueType !== "party"){
       localStorage.setItem(COOL_KEY, String(Date.now()));
       syncBarCooldown();
-      toast(`«${t.title}» propuesta. Con 5 votos sube a la cola`);
+    }
+    const mode = propRes.proposalQueueMode || proposalQueueMode;
+    const thr = propRes.effectiveThreshold || effectiveThreshold;
+    if(propRes.status === "queued" || mode === "direct"){
+      toast(`🎉 ¡«${t.title}» entró directo a la cola!`);
+    } else if(mode === "manual"){
+      toast(`🛡️ «${t.title}» enviada a Pre-Cola · Esperando aprobación de Cabina`);
     } else {
-      toast(effectiveThreshold<=1 ? `🎉 ¡«${t.title}» entró directo a la cola!` : `🎉 «${t.title}» entró a votación (${effectiveThreshold} votos)`);
+      toast(`🗳️ «${t.title}» entró en Pre-Cola · Con ${thr} votos sube a la cola`);
     }
     setTab("vivo");
     refreshFeed();

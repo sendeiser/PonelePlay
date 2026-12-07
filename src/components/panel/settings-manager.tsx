@@ -365,8 +365,86 @@ export function SettingsManager({ slug, isLocal }: SettingsManagerProps) {
           )}
         </div>
 
+        <div className="bg-th-recessed p-4 rounded-xl border border-th-border space-y-3 pt-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="ui-label text-th-teal mb-0">
+              Ingreso de pedidos a la cola principal (Bar y Fiesta)
+            </label>
+            <span className="text-[11px] font-mono text-th-teal font-bold">
+              {partyConfig.proposalQueueMode === "manual"
+                ? "Aprobación manual desde Cabina"
+                : partyConfig.proposalQueueMode === "direct" ||
+                    (partyConfig.venueType === "party" &&
+                      partyConfig.proposalQueueMode !== "votes" &&
+                      partyConfig.minVotesToQueue <= 1)
+                  ? "Directo a cola (1 voto)"
+                  : `Pre-Cola (${Math.max(2, partyConfig.minVotesToQueue)} votos)`}
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {[
+              { label: "⚡ Directo (1 voto)", mode: "direct" as const, val: 1 },
+              { label: "🗳️ Pre-Cola: 2 votos", mode: "votes" as const, val: 2 },
+              { label: "🗳️ 3 votos", mode: "votes" as const, val: 3 },
+              { label: "🗳️ 5 votos", mode: "votes" as const, val: 5 },
+              { label: "🗳️ 8 votos", mode: "votes" as const, val: 8 },
+              { label: "🛡️ Aprobación Manual", mode: "manual" as const, val: partyConfig.minVotesToQueue },
+            ].map((opt) => {
+              const curMode =
+                partyConfig.proposalQueueMode ??
+                (partyConfig.venueType === "party" && partyConfig.minVotesToQueue <= 1
+                  ? "direct"
+                  : "votes");
+              const isSelected =
+                opt.mode === "manual"
+                  ? curMode === "manual"
+                  : opt.mode === "direct"
+                    ? curMode === "direct"
+                    : curMode === "votes" && partyConfig.minVotesToQueue === opt.val;
+              return (
+                <button
+                  key={opt.label}
+                  type="button"
+                  onClick={() =>
+                    setPartyConfig((prev) => ({
+                      ...prev,
+                      proposalQueueMode: opt.mode,
+                      minVotesToQueue: opt.mode === "direct" ? 1 : Math.max(2, opt.val || 3),
+                    }))
+                  }
+                  className={`px-2.5 py-1.5 rounded-lg font-mono text-[11px] font-bold border transition-all cursor-pointer ${
+                    isSelected
+                      ? "bg-th-teal-soft border-th-teal text-th-teal shadow-sm"
+                      : "bg-th-card border-th-border text-th-muted hover:text-th-text"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+            <div className="flex items-center gap-2 ml-auto">
+              <span className="text-[11px] text-th-muted font-mono">Votos custom:</span>
+              <input
+                type="number"
+                min={2}
+                max={100}
+                value={Math.max(2, partyConfig.minVotesToQueue || 3)}
+                disabled={partyConfig.proposalQueueMode === "manual"}
+                onChange={(e) =>
+                  setPartyConfig((prev) => ({
+                    ...prev,
+                    proposalQueueMode: "votes",
+                    minVotesToQueue: Math.max(2, Number(e.target.value) || 2),
+                  }))
+                }
+                className="ui-input w-20 font-mono text-xs font-bold disabled:opacity-50"
+              />
+            </div>
+          </div>
+        </div>
+
         {partyConfig.venueType === "party" && (
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-3 border-t border-th-border">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 border-t border-th-border">
             <div className="bg-th-recessed p-4 rounded-xl border border-th-border">
               <label className="ui-label text-th-accent mb-2">
                 Límite de votos por persona (Modo Democrático)
@@ -389,59 +467,6 @@ export function SettingsManager({ slug, isLocal }: SettingsManagerProps) {
                   {partyConfig.votesPerGuest === 0
                     ? "Ilimitado (Todo libre)"
                     : `${partyConfig.votesPerGuest} votos por invitado`}
-                </span>
-              </div>
-            </div>
-
-            <div className="bg-th-recessed p-4 rounded-xl border border-th-border space-y-2.5">
-              <label className="ui-label text-th-teal">
-                Votos para que la canción suba a la cola
-              </label>
-              <div className="flex flex-wrap gap-1.5">
-                {[
-                  { label: "1 (Directo)", val: 1 },
-                  { label: "2 votos", val: 2 },
-                  { label: "3 votos", val: 3 },
-                  { label: "5 votos", val: 5 },
-                  { label: "8 votos", val: 8 },
-                ].map((preset) => (
-                  <button
-                    key={preset.val}
-                    type="button"
-                    onClick={() =>
-                      setPartyConfig((prev) => ({
-                        ...prev,
-                        minVotesToQueue: preset.val,
-                      }))
-                    }
-                    className={`px-2.5 py-1 rounded-lg font-mono text-[10px] font-bold border transition-all ${
-                      partyConfig.minVotesToQueue === preset.val
-                        ? "bg-th-teal-soft border-th-teal text-th-teal shadow-sm"
-                        : "bg-th-card border-th-border text-th-muted hover:text-th-text"
-                    }`}
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-              </div>
-              <div className="flex items-center gap-2.5">
-                <input
-                  type="number"
-                  min={1}
-                  max={50}
-                  value={partyConfig.minVotesToQueue}
-                  onChange={(e) =>
-                    setPartyConfig((prev) => ({
-                      ...prev,
-                      minVotesToQueue: Math.max(1, Number(e.target.value) || 1),
-                    }))
-                  }
-                  className="ui-input w-24 font-mono text-xs font-bold"
-                />
-                <span className="text-[11px] text-th-muted font-mono">
-                  {partyConfig.minVotesToQueue <= 1
-                    ? "Pasa directo a la cola (1 voto)"
-                    : `Entra en Pre-Cola y sube con ${partyConfig.minVotesToQueue} votos`}
                 </span>
               </div>
             </div>

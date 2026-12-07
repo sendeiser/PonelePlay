@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  MANUAL_APPROVAL_THRESHOLD,
+  resolveEffectiveQueueThreshold,
+  resolveProposalQueueMode,
+} from "./party";
+import {
   compareQueue,
   sortQueue,
   partitionQueueAndProposals,
@@ -142,6 +147,35 @@ describe("queue ordering", () => {
 
       const winner = selectRoundWinner(candidates);
       expect(winner?.id).toBe("first-proposed");
+    });
+  });
+
+  describe("resolveProposalQueueMode & resolveEffectiveQueueThreshold", () => {
+    it("preserves Bar default of 5 votes while supporting custom bar thresholds, direct, and manual modes", () => {
+      expect(resolveProposalQueueMode(undefined)).toBe("votes");
+      expect(resolveEffectiveQueueThreshold(undefined)).toBe(5);
+      expect(resolveEffectiveQueueThreshold({ venueType: "bar" })).toBe(5);
+      expect(resolveEffectiveQueueThreshold({ venueType: "bar", minVotesToQueue: 1 })).toBe(5);
+      expect(resolveEffectiveQueueThreshold({ venueType: "bar", minVotesToQueue: 2 })).toBe(2);
+      expect(
+        resolveEffectiveQueueThreshold({ venueType: "bar", proposalQueueMode: "direct", minVotesToQueue: 1 }),
+      ).toBe(1);
+      expect(
+        resolveEffectiveQueueThreshold({ venueType: "bar", proposalQueueMode: "manual" }),
+      ).toBe(MANUAL_APPROVAL_THRESHOLD);
+    });
+
+    it("supports direct, votes threshold, and manual Cabina approval in Party mode", () => {
+      expect(resolveProposalQueueMode({ venueType: "party", minVotesToQueue: 1 })).toBe("direct");
+      expect(resolveEffectiveQueueThreshold({ venueType: "party", minVotesToQueue: 1 })).toBe(1);
+      expect(resolveProposalQueueMode({ venueType: "party", minVotesToQueue: 4 })).toBe("votes");
+      expect(resolveEffectiveQueueThreshold({ venueType: "party", minVotesToQueue: 4 })).toBe(4);
+      expect(
+        resolveProposalQueueMode({ venueType: "party", proposalQueueMode: "manual", minVotesToQueue: 1 }),
+      ).toBe("manual");
+      expect(
+        resolveEffectiveQueueThreshold({ venueType: "party", proposalQueueMode: "manual", minVotesToQueue: 1 }),
+      ).toBe(MANUAL_APPROVAL_THRESHOLD);
     });
   });
 });

@@ -52,15 +52,38 @@ export function normalizePartyConfigPatch(
   const rawStyle = patch.dedicationStyle ?? base.dedicationStyle ?? "neon";
   const validStyles = ["neon", "gold", "cyber", "minimal", "love"];
   const dedicationStyle = validStyles.includes(rawStyle) ? (rawStyle as PartyConfig["dedicationStyle"]) : "neon";
+  const resolvedVenueType = venueType === "party" ? "party" : "bar";
+  const candidateMode = patch.proposalQueueMode ?? base.proposalQueueMode;
+  let proposalQueueMode: PartyConfig["proposalQueueMode"] =
+    candidateMode === "direct" || candidateMode === "votes" || candidateMode === "manual"
+      ? candidateMode
+      : undefined;
+  let minVotesToQueue = Number.isNaN(rawMinQueue) ? 1 : Math.max(1, Math.floor(rawMinQueue));
+  if (patch.proposalQueueMode === "direct") {
+    if (typeof patch.minVotesToQueue === "number" && patch.minVotesToQueue >= 2) {
+      proposalQueueMode = "votes";
+    } else {
+      minVotesToQueue = 1;
+    }
+  } else if (patch.proposalQueueMode === "votes" && minVotesToQueue < 2) {
+    minVotesToQueue = resolvedVenueType === "bar" ? 5 : 3;
+  } else if (patch.proposalQueueMode === undefined && typeof patch.minVotesToQueue === "number" && proposalQueueMode !== "manual") {
+    if (patch.minVotesToQueue >= 2) {
+      proposalQueueMode = "votes";
+    } else if (resolvedVenueType === "party") {
+      proposalQueueMode = "direct";
+    }
+  }
 
   const normalized: PartyConfig = {
-    venueType: venueType === "party" ? "party" : "bar",
+    venueType: resolvedVenueType,
     partyMode:
       partyMode === "democratic" || partyMode === "hybrid_turbo" || partyMode === "party_games"
         ? partyMode
         : "hybrid_turbo",
     votesPerGuest: Number.isNaN(rawVotes) ? 0 : Math.max(0, Math.floor(rawVotes)),
-    minVotesToQueue: Number.isNaN(rawMinQueue) ? 1 : Math.max(1, Math.floor(rawMinQueue)),
+    minVotesToQueue,
+    ...(proposalQueueMode ? { proposalQueueMode } : {}),
     allowDedications: patch.allowDedications ?? base.allowDedications,
     dedicationRepeats: Number.isNaN(rawRepeats) ? 2 : Math.max(0, Math.floor(rawRepeats)),
     dedicationStyle,
@@ -103,6 +126,18 @@ export function getStoredPartyConfig(
     serverConfig?.venueType === "party"
       ? { ...DEFAULT_PARTY_CONFIG, ...serverConfig }
       : { ...DEFAULT_BAR_PARTY_CONFIG, ...(serverConfig ?? {}) };
+  if (
+    serverConfig &&
+    serverConfig.proposalQueueMode === undefined &&
+    typeof serverConfig.minVotesToQueue === "number"
+  ) {
+    base.proposalQueueMode =
+      serverConfig.minVotesToQueue >= 2
+        ? "votes"
+        : base.venueType === "party"
+          ? "direct"
+          : "votes";
+  }
 
   if (typeof window === "undefined") {
     return normalizePartyConfigPatch(base, base);
@@ -112,9 +147,17 @@ export function getStoredPartyConfig(
     const raw = window.localStorage.getItem(`${STORAGE_PREFIX}${slug}`);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<PartyConfig>;
-      const merged = serverConfig
+      const merged: Partial<PartyConfig> = serverConfig
         ? { ...base, ...parsed, ...serverConfig }
         : { ...base, ...parsed };
+      if (
+        serverConfig &&
+        serverConfig.proposalQueueMode === undefined &&
+        typeof serverConfig.minVotesToQueue === "number" &&
+        merged.proposalQueueMode !== "manual"
+      ) {
+        merged.proposalQueueMode = base.proposalQueueMode;
+      }
       return normalizePartyConfigPatch(merged, base);
     }
   } catch {

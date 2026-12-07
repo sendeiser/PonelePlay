@@ -11,8 +11,8 @@ android {
     applicationId = "app.poneleplay.tv"
     minSdk = 24
     targetSdk = 36
-    versionCode = 19
-    versionName = "3.5.3"
+    versionCode = 20
+    versionName = "3.5.4"
   }
 
   buildTypes {
